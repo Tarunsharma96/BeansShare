@@ -1,0 +1,106 @@
+# BeansShare
+
+Upload an Android APK or iOS IPA, get a link and QR code, and let testers install it from their phone. Run it on your own computer, or online with Vercel and Cloudflare R2.
+
+- Reads the app's name, icon, version and minimum OS from the file
+- Install page that adapts to Android, iPhone and desktop
+- Optional password, expiry date and release notes for each link
+- Download counts, search and delete
+- Files up to 500 MB, deleted automatically 14 days after upload (`MAX_UPLOAD_MB` and `KEEP_DAYS`)
+
+## Run it
+
+Needs Node 22.13 or newer.
+
+```bash
+npm install
+```
+
+```bash
+npm start
+```
+
+Open http://localhost:3000. The public homepage is at `/`, and your builds are at `/builds` once you log in. The first start creates an admin password and saves it as `ADMIN_PASSWORD` in `.env`. Change it there and restart; that also signs everyone out.
+
+On your own computer, share links use its Wi-Fi address, so phones on the same network can open them. Settings are described in `.env.example`.
+
+The homepage sections are in `lib/home.js`, the text pages (about, documentation, contact, privacy, terms) in `lib/info.js`, and the colours at the top of `public/style.css`.
+
+## Put it online (Vercel + Cloudflare R2)
+
+Vercel runs the site. R2 keeps the builds, and browsers upload to it directly. Both have free plans. Cloudflare asks for a card or PayPal, and Vercel's free plan is for non-commercial use only.
+
+**1. Create the R2 bucket**
+
+1. Sign up at https://dash.cloudflare.com, open **R2 Object Storage** and turn it on.
+2. Create a bucket named `beansshare`. Keep it private.
+3. In the bucket, open **Settings > CORS Policy** and paste this:
+
+   ```json
+   [
+     {
+       "AllowedOrigins": ["http://localhost:3000"],
+       "AllowedMethods": ["PUT"],
+       "AllowedHeaders": ["content-type"],
+       "MaxAgeSeconds": 3600
+     }
+   ]
+   ```
+
+4. Back in the R2 overview, open **Manage API tokens** and create one with **Object Read & Write** for this bucket only. Keep the page open for the next step.
+
+**2. Check the keys on your computer**
+
+Add these to `.env`:
+
+```
+R2_ACCOUNT_ID=      (the account ID, or the full S3 endpoint address)
+R2_ACCESS_KEY_ID=
+R2_SECRET_ACCESS_KEY=
+R2_BUCKET=beansshare
+```
+
+```bash
+npm run check-r2
+```
+
+**3. Deploy**
+
+1. Sign up at https://vercel.com, then run this in the project folder and follow the questions:
+
+   ```bash
+   npx vercel
+   ```
+
+2. In the project on vercel.com, open **Settings > Environment Variables** and add, for Production, the four `R2_` settings and:
+   - `ADMIN_PASSWORD`: at least 16 characters, not used anywhere else
+   - `CRON_SECRET`: any long random text. It protects the daily cleanup.
+3. Publish it:
+
+   ```bash
+   npx vercel --prod
+   ```
+
+4. Add the site's address, such as `https://beansshare.vercel.app`, to `AllowedOrigins` in the CORS policy. No slash at the end.
+
+With your own domain, also set `PUBLIC_URL` to it and add it to `AllowedOrigins`.
+
+Uploads stop at 9 GB in total (`MAX_STORAGE_GB`) to stay inside R2's free 10 GB. Changing `R2_SECRET_ACCESS_KEY` signs everyone out.
+
+## Installing on iPhone
+
+Apple allows installs from a link only when:
+
+1. The site uses HTTPS with a trusted certificate.
+2. The IPA is signed as Ad Hoc, Development or Enterprise. App Store builds won't install.
+3. For Ad Hoc and Development, the iPhone's UDID is in the provisioning profile.
+
+BeansShare reads the profile and warns you when a build won't install.
+
+## Tests
+
+```bash
+npm test
+```
+
+The tests use local storage. To run them against S3-compatible storage, set the four `R2_` settings to an empty test bucket.

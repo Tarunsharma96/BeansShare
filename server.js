@@ -1,0 +1,324 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import express from 'express';
+import * as plist from 'plist';
+import QRCode from 'qrcode';
+import * as auth from './lib/auth.js';
+import * as builds from './lib/builds.js';
+import { config, lanAddress } from './lib/config.js';
+import { BuildError } from './lib/parse.js';
+import { homePage } from './lib/home.js';
+import { installPage } from './lib/install.js';
+import { INFO_PAGES, infoPage } from './lib/info.js';
+import { MAX_PASSWORD } from './lib/link-fields.js';
+import * as views from './lib/views.js';
+
+const DAY = 24 * 60 * 60 * 1000;
+const EXTENSION = { android: 'apk', ios: 'ipa' };
+
+const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', config.trustProxy);
+
+app.use((req, res, next) => {
+  res.set({
+    'Content-Security-Policy': `default-src 'self'; connect-src 'self' ${builds.store.origin ?? ''}; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'same-origin',
+  });
+  const site = req.get('sec-fetch-site');
+  if (req.method !== 'GET' && req.method !== 'HEAD' && site && site !== 'same-origin' && site !== 'none') {
+    return res.status(403).send(views.messagePage('Request blocked', 'That request came from another website.'));
+  }
+  next();
+});
+app.use(express.static(path.join(import.meta.dirname, 'public'))); // on Vercel, its CDN serves these
+app.use((req, res, next) => {
+  if (!config.missing.length) return next();
+  const text = `Add these settings in Vercel under Environment Variables, then redeploy: ${config.missing.join(', ')}.`;
+  res.status(503).send(views.messagePage('Setup isn’t finished', text));
+});
+
+const form = express.urlencoded({ extended: false, limit: '50kb' });
+
+/** The address other people should use to reach this server. */
+function baseUrl(req) {
+  if (config.publicUrl) return config.publicUrl;
+  const host = req.get('host') ?? '';
+  const local = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host);
+  const lan = local && lanAddress();
+  return lan ? `http://${lan}:${config.port}` : `${req.protocol}://${host}`;
+}
+
+function requireAdmin(req, res, next) {
+  if (auth.isAdmin(req)) return next();
+  if (req.path.startsWith('/api/')) return res.status(401).json({ error: 'You’ve been signed out. Reload the page and sign in.' });
+  res.redirect('/login');
+}
+
+// ---- Public pages ----
+
+/** What the public pages need to know about this visitor and this site. */
+const siteOptions = (req) => ({
+  admin: auth.isAdmin(req),
+  base: baseUrl(req),
+  maxBytes: config.maxUploadBytes,
+  keepDays: config.keepDays,
+  contactEmail: config.contactEmail,
+  r2: Boolean(config.r2),
+});
+
+app.get('/', (req, res) => res.send(homePage(siteOptions(req))));
+for (const name of INFO_PAGES) app.get(`/${name}`, (req, res) => res.send(infoPage(name, siteOptions(req))));
+
+const qrCode = (url) => QRCode.toString(url, { type: 'svg', margin: 2 });
+app.get('/qr.svg', async (req, res) => res.type('svg').send(await qrCode(baseUrl(req))));
+
+// ---- Signing in ----
+
+app.get('/login', (req, res) => (auth.isAdmin(req) ? res.redirect('/builds') : res.send(views.loginPage())));
+
+app.post('/login', form, (req, res) => {
+  const key = `admin|${req.ip}`;
+  if (auth.isBlocked(key)) return res.status(429).send(views.loginPage('Too many tries. Wait 15 minutes and try again.'));
+  if (!auth.checkAdminPassword(req.body?.password)) {
+    auth.recordFailure(key);
+    return res.status(401).send(views.loginPage('That password isn’t right.'));
+  }
+  auth.signIn(req, res);
+  res.redirect('/builds');
+});
+
+app.post('/logout', (req, res) => {
+  auth.signOut(res);
+  res.redirect('/');
+});
+
+// ---- Managing builds ----
+
+app.get('/builds', requireAdmin, async (req, res) => {
+  const list = await builds.listBuilds();
+  res.send(views.dashboardPage(list, { maxBytes: config.maxUploadBytes, keepDays: config.keepDays, base: baseUrl(req) }));
+});
+
+// Files go from the browser straight to storage in parts, because Vercel refuses large
+// request bodies: start here, PUT each part to the address given, then finish.
+const json = express.json({ limit: '10kb' });
+
+app.post('/api/uploads', requireAdmin, json, async (req, res) => {
+  res.status(201).json(await builds.startUpload({ filename: req.body?.filename, size: req.body?.size }));
+});
+
+/** Reads the notes, expiry and password fields. `build` is the one being changed, if any. */
+function linkSettings(body, build) {
+  const { notes, expires, password, remove_password: removePassword } = body ?? {};
+  if (String(password ?? '').length > MAX_PASSWORD) throw new BuildError(`Use a password of up to ${MAX_PASSWORD} characters.`);
+  let passwordHash = removePassword ? null : (build?.password_hash ?? null);
+  if (password) passwordHash = auth.hashPassword(String(password));
+  let expiresAt = null;
+  if (expires === 'keep') expiresAt = build?.expires_at ?? null;
+  else if (Number(expires) > 0) expiresAt = Date.now() + Number(expires) * DAY;
+  return { notes: String(notes ?? '').trim().slice(0, 5000), password_hash: passwordHash, expires_at: expiresAt };
+}
+
+// The settings arrive with the last step, so a password protects the link from its first moment.
+app.post('/api/uploads/:id/finish', requireAdmin, express.json({ limit: '50kb' }), async (req, res) => {
+  const { id } = req.params;
+  await builds.finishUpload(id, linkSettings(req.body));
+  res.status(201).json({ id, url: `/builds/${id}`, link: `${baseUrl(req)}/b/${id}` });
+});
+
+app.delete('/api/uploads/:id', requireAdmin, async (req, res) => {
+  await builds.cancelUpload(req.params.id);
+  res.status(204).end();
+});
+
+// Without R2, this server is the storage and takes the parts itself.
+if (!config.r2) {
+  app.put('/api/uploads/parts/:upload/:part', requireAdmin, async (req, res) => {
+    const { upload, part } = req.params;
+    if (!/^[\da-f-]{36}$/.test(upload) || !/^\d{1,5}$/.test(part) || !builds.store.hasUpload(upload)) return res.status(404).end();
+    if (!(Number(req.get('content-length')) <= builds.PART_SIZE)) return res.status(413).end();
+    await pipeline(req, fs.createWriteStream(builds.store.partPath(upload, part)));
+    res.status(200).end();
+  });
+}
+
+app.get('/api/cron/cleanup', async (req, res) => {
+  if (!config.cronSecret || !auth.same(req.get('authorization') ?? '', `Bearer ${config.cronSecret}`)) return res.status(401).end();
+  await builds.cleanUp();
+  res.json({ ok: true });
+});
+
+async function loadBuild(req, res, next) {
+  req.build = await builds.getBuild(req.params.id);
+  if (req.build) return next();
+  res.status(404).send(views.messagePage('Build not found', `The link may be mistyped, or the build may have been deleted. Builds are kept for ${config.keepDays} days.`));
+}
+
+app.get('/builds/:id', requireAdmin, loadBuild, async (req, res) => {
+  const base = baseUrl(req);
+  res.send(
+    views.managePage(req.build, {
+      link: `${base}/b/${req.build.id}`,
+      keepDays: config.keepDays,
+      saved: 'saved' in req.query,
+      feedback: await builds.listFeedback(req.build.id),
+      needsHttps: req.build.platform === 'ios' && !base.startsWith('https://'),
+    }),
+  );
+});
+
+app.post('/builds/:id', requireAdmin, loadBuild, form, async (req, res) => {
+  await builds.saveSettings(req.build.id, linkSettings(req.body, req.build));
+  res.redirect(`/builds/${req.build.id}?saved`);
+});
+
+app.post('/builds/:id/delete', requireAdmin, loadBuild, async (req, res) => {
+  await builds.deleteBuild(req.build.id);
+  res.redirect('/builds');
+});
+
+// ---- Shared links ----
+
+function requireAccess(req, res, next) {
+  res.set('Cache-Control', 'private, no-cache');
+  if (req.build.expires_at && req.build.expires_at < Date.now() && !auth.isAdmin(req)) {
+    return res.status(410).send(views.messagePage('This link has expired', 'Ask the person who sent it for a new one.'));
+  }
+  if (!auth.canOpen(req, req.build)) return res.status(401).send(views.unlockPage(req.build));
+  next();
+}
+const shared = [loadBuild, requireAccess];
+
+async function sendInstallPage(req, res, extra) {
+  const base = baseUrl(req);
+  const build = await builds.withDetails(req.build);
+  const manifest = `${base}/b/${build.id}/manifest.plist?t=${auth.installToken(build)}`;
+  res.send(
+    installPage(build, {
+      installUrl: `itms-services://?action=download-manifest&url=${encodeURIComponent(manifest)}`,
+      secure: base.startsWith('https://'),
+      link: `${base}/b/${build.id}`,
+      keepDays: config.keepDays,
+      ...extra,
+    }),
+  );
+}
+
+app.get('/b/:id', shared, async (req, res) => {
+  const sent = 'thanks' in req.query;
+  if (req.method === 'GET' && !sent && !auth.isAdmin(req)) {
+    await builds.countView(req.build.id).catch((err) => console.error(err)); // never block the page over the count
+  }
+  await sendInstallPage(req, res, { sent });
+});
+
+app.post('/b/:id/feedback', shared, form, async (req, res) => {
+  const values = req.body ?? {};
+  const key = `feedback|${req.build.id}|${req.ip}`;
+  if (auth.isBlocked(key)) {
+    res.status(429);
+    return sendInstallPage(req, res, { values, error: 'You’ve sent a lot of feedback. Wait 15 minutes and try again.' });
+  }
+  try {
+    await builds.addFeedback(req.build.id, values);
+  } catch (err) {
+    if (!(err instanceof BuildError)) throw err;
+    res.status(422);
+    return sendInstallPage(req, res, { values, error: err.message });
+  }
+  auth.recordFailure(key); // counts towards the limit
+  res.redirect(`/b/${req.build.id}?thanks#feedback`);
+});
+
+app.post('/b/:id/unlock', loadBuild, form, (req, res) => {
+  const { build } = req;
+  if (build.password_hash) {
+    const key = `${build.id}|${req.ip}`;
+    if (auth.isBlocked(key)) return res.status(429).send(views.unlockPage(build, 'Too many tries. Wait 15 minutes and try again.'));
+    if (!auth.checkPassword(req.body?.password ?? '', build.password_hash)) {
+      auth.recordFailure(key);
+      return res.status(401).send(views.unlockPage(build, 'That password isn’t right.'));
+    }
+    auth.unlock(req, res, build);
+  }
+  res.redirect(`/b/${build.id}`);
+});
+
+app.get('/b/:id/download', shared, async (req, res) => {
+  const { build } = req;
+  const extension = EXTENSION[build.platform];
+  // Resumed downloads ask for later ranges; count only the start.
+  if (req.method === 'GET' && /^(bytes=0-)?$/.test(req.get('range') ?? '')) {
+    await builds.countDownload(build.id).catch((err) => console.error(err)); // never block an install over the count
+  }
+  const name = [build.name, build.version].filter(Boolean).join('-').replace(/[^\p{L}\p{N}._-]+/gu, '-');
+  const type = builds.MIME[build.platform];
+  res.attachment(`${name}.${extension}`);
+  if (config.r2) {
+    const disposition = res.get('Content-Disposition');
+    res.removeHeader('Content-Disposition');
+    return res.redirect(await builds.store.downloadUrl(builds.fileKey(build.id), { type, disposition }));
+  }
+  res.type(type); // attachment() guesses from the extension
+  res.sendFile(builds.fileKey(build.id), { root: builds.store.root });
+});
+
+app.get('/b/:id/icon', shared, async (req, res, next) => {
+  const file = req.build.has_icon && (await builds.getIcon(req.build.id));
+  if (!file) return next();
+  const type = { 0x89: 'png', 0xff: 'jpeg', 0x3c: 'svg+xml' }[file[0]] ?? 'webp';
+  res.type(`image/${type}`).send(file);
+});
+
+app.get('/b/:id/qr.svg', shared, async (req, res) => {
+  res.type('svg').send(await qrCode(`${baseUrl(req)}/b/${req.build.id}`));
+});
+
+app.get('/b/:id/manifest.plist', shared, (req, res, next) => {
+  const { build } = req;
+  if (build.platform !== 'ios') return next();
+  const url = `${baseUrl(req)}/b/${build.id}/download?t=${auth.installToken(build)}`;
+  res.type('text/xml').send(
+    plist.build({
+      items: [
+        {
+          assets: [{ kind: 'software-package', url }],
+          metadata: {
+            'bundle-identifier': build.bundle_id ?? '',
+            'bundle-version': build.version ?? '1.0',
+            kind: 'software',
+            title: build.name,
+          },
+        },
+      ],
+    }),
+  );
+});
+
+app.use((req, res) => res.status(404).send(views.messagePage('Page not found', 'Check the link and try again.')));
+
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  if (err instanceof BuildError) return res.status(422).json({ error: err.message });
+  const status = err.status ?? 500;
+  if (status >= 500 && err.code !== 'ECONNRESET') console.error(err); // a cancelled upload isn't a fault
+  if (req.path.startsWith('/api/')) return res.status(status).json({ error: 'Something went wrong on the server. Try again.' });
+  res.status(status).send(views.messagePage('Something went wrong', 'Try again in a moment.'));
+});
+
+// Vercel runs the exported app itself.
+if (!config.hosted) {
+  const server = app.listen(config.port, (err) => {
+    if (err) throw err;
+    console.log(`BeansShare is running at http://localhost:${config.port}`);
+    if (config.publicUrl) console.log(`Share links use ${config.publicUrl}`);
+    if (config.r2) console.log(`Builds are stored in the R2 bucket "${config.r2.bucket}"`);
+  });
+  server.requestTimeout = 0; // Node's 5-minute default would cut off slow uploads.
+  setInterval(() => builds.cleanUp().catch(console.error), 60 * 60 * 1000).unref();
+}
+
+export default app;

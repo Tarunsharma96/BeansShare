@@ -1,0 +1,356 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, test } from 'node:test';
+import zlib from 'node:zlib';
+import * as plist from 'plist';
+import yauzl from 'yauzl';
+import { parseApk } from '../lib/apk.js';
+import { drawIcon } from '../lib/drawable.js';
+import { parseBuild } from '../lib/parse.js';
+import { createDiskStore } from '../lib/store-disk.js';
+import { createR2Store } from '../lib/store-r2.js';
+
+// Runs on local storage. To run against S3-compatible storage instead, set the
+// R2_* settings to an empty test bucket: R2_ACCOUNT_ID, R2_BUCKET and both keys.
+const r2 = process.env.R2_BUCKET && {
+  endpoint: process.env.R2_ACCOUNT_ID,
+  bucket: process.env.R2_BUCKET,
+  accessKeyId: process.env.R2_ACCESS_KEY_ID,
+  secretAccessKey: process.env.R2_SECRET_ACCESS_KEY,
+};
+
+const fixture = (name) => path.join(import.meta.dirname, 'fixtures', name);
+const port = 20000 + (process.pid % 40000); // so two runs can happen at once
+const base = `http://localhost:${port}`;
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shareapk-'));
+const store = r2 ? createR2Store(r2) : createDiskStore(dataDir);
+let server;
+let cookie;
+
+const call = (url, options = {}) => fetch(base + url, { redirect: 'manual', ...options });
+const admin = (url, options = {}) => call(url, { ...options, headers: { cookie, ...options.headers } });
+const post = (fields) => ({ method: 'POST', body: new URLSearchParams(fields) });
+const sendJson = (body) => ({ method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
+const parse = (name) => {
+  const file = fs.readFileSync(fixture(name));
+  return parseBuild(async (start, end) => file.subarray(start, end), file.length);
+};
+/** Uploads the way the page does. `size` can be set to claim something other than the truth. */
+async function upload(name, body = fs.readFileSync(fixture(name)), size = body.length, settings = {}) {
+  const started = await admin('/api/uploads', sendJson({ filename: name, size }));
+  if (started.status !== 201) return started;
+  const { id, partSize, parts } = await started.json();
+  for (const [i, url] of parts.entries()) {
+    const options = { method: 'PUT', body: body.subarray(i * partSize, (i + 1) * partSize) };
+    assert.equal((await (r2 ? fetch(url, options) : admin(url, options))).status, 200);
+  }
+  return admin(`/api/uploads/${id}/finish`, sendJson(settings));
+}
+/** Gets a file the way a phone does, following the redirect to storage. */
+const get = (url, options) => call(url, { redirect: 'follow', ...options });
+const leftovers = async () => (await Promise.all(['meta/', 'pending/', 'files/', 'icons/', 'feedback/'].map((p) => store.list(p)))).flat();
+const cookieOf = (res) => res.headers.get('set-cookie').split(';')[0];
+
+before(async () => {
+  server = spawn(process.execPath, ['server.js'], {
+    cwd: path.join(import.meta.dirname, '..'),
+    env: { ...process.env, PORT: port, DATA_DIR: dataDir, ADMIN_PASSWORD: 'test-only', CRON_SECRET: 'test-cron', PUBLIC_URL: 'https://builds.example.com', MAX_UPLOAD_MB: '25', MAX_STORAGE_GB: '0.04' },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  await new Promise((resolve, reject) => {
+    server.stdout.once('data', resolve);
+    server.once('exit', () => reject(new Error('The server did not start')));
+  });
+  const res = await call('/login', post({ password: 'test-only' }));
+  assert.equal(res.status, 302);
+  cookie = cookieOf(res);
+});
+
+after(() => {
+  server.kill();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+/** Colour of the first pixel, for 8-bit RGBA images whose first row is unfiltered or Sub-filtered. */
+function firstPixel(png) {
+  const parts = [];
+  for (let at = 8; at < png.length; at += png.readUInt32BE(at) + 12) {
+    if (png.toString('latin1', at + 4, at + 8) === 'IDAT') parts.push(png.subarray(at + 8, at + 8 + png.readUInt32BE(at)));
+  }
+  return [...zlib.inflateSync(Buffer.concat(parts)).subarray(1, 5)];
+}
+
+test('reads APK details in every resource table encoding', async () => {
+  for (const [name, minOs] of [['app.apk', '26'], ['compact.apk', '34'], ['adaptive-sparse.apk', '34']]) {
+    const { icon, ...info } = await parse(name);
+    assert.deepEqual(info, {
+      platform: 'android', name: 'Trail & Log', bundleId: 'com.example.traillog',
+      version: '2.4.1', buildNumber: '241', minOs, signing: null,
+      details: { target_os: '35', screens: ['Small', 'Normal', 'Large', 'Extra large'], densities: ['mdpi', 'xxhdpi', 'xxxhdpi'], architectures: [], debuggable: false },
+    }, name);
+    assert.match(icon.toString(), /^<svg .*<image [^>]*data:image\/png;base64,/, name);
+  }
+});
+
+test('uses the image icon when the modern one can’t be drawn', async () => {
+  const files = new Map();
+  const zip = await yauzl.openPromise(fixture('app.apk'));
+  for await (const entry of zip.eachEntry()) {
+    const parts = [];
+    for await (const part of await zip.openReadStreamPromise(entry)) parts.push(part);
+    files.set(entry.fileName, Buffer.concat(parts));
+  }
+  const read = async (name) => (files.get(name)?.includes(Buffer.from('adaptive-icon')) || files.get(name)?.includes(Buffer.from('adaptive-icon', 'utf16le')) ? Buffer.from('broken') : files.get(name) ?? null);
+  const { icon } = await parseApk({ entries: [...files.keys()].map((fileName) => ({ fileName })), read });
+  assert.equal(icon.readUInt32BE(16), 192);
+});
+
+test('draws vector icons, safely', async () => {
+  const element = (name, attrs = {}, children = []) => ({ name, attrs: new Map(Object.entries(attrs).map(([id, v]) => [Number(id), v])), children });
+  const colour = (data) => ({ type: 0x1c, data, string: null });
+  const string = (value) => ({ type: 3, data: 0, string: value });
+  const path = element('path', { 0x01010404: colour(0x80ff0000), 0x01010405: string('M0,0"/><script>h9') });
+  const icon = (background, foreground) => [element('adaptive-icon', {}, [background, element('foreground', {}, [foreground])])];
+  const tools = { readXml: () => [], isBitmap: () => false, resolve: (v) => (v ? [v] : []) };
+  const zip = { read: async () => null };
+  const black = element('background', { 0x01010199: { type: 1, data: 0x0106000c, string: null } });
+  const svg = String(await drawIcon(zip, icon(black, element('vector', {}, [element('group', {}, [path])])), null, tools));
+  assert.match(svg, /fill="rgb\(0 0 0\)" fill-opacity="1"/);
+  assert.match(svg, /fill="rgb\(255 0 0\)" fill-opacity="0\.50/);
+  assert.doesNotMatch(svg, /<script/);
+  await assert.rejects(drawIcon(zip, icon(black, element('ripple')), null, tools), /Can't draw ripple/);
+});
+
+test('reads IPA details and converts its icon', async () => {
+  const { icon, ...info } = await parse('app.ipa');
+  assert.deepEqual(info, {
+    platform: 'ios', name: 'Trail Log', bundleId: 'com.example.traillog', version: '2.4.1', buildNumber: '241', minOs: '16.0',
+    signing: { type: 'ad-hoc', devices: 2, expires: Date.parse('2040-01-01T00:00:00Z') },
+    details: { devices: [], sdk: null },
+  });
+  assert.deepEqual(firstPixel(icon), [230, 120, 20, 255]);
+});
+
+test('managing builds needs the admin password', async () => {
+  assert.equal((await call('/builds')).headers.get('location'), '/login');
+  assert.equal((await call('/api/uploads', sendJson({ filename: 'a.apk', size: 1 }))).status, 401);
+  assert.equal((await call('/login', post({ password: 'wrong' }))).status, 401);
+  assert.equal((await call('/builds', { headers: { cookie: 'session=99999999999999.forged' } })).status, 302);
+});
+
+test('visitors see the public pages but no builds', async () => {
+  const { id } = await (await upload('app.apk')).json();
+  for (const path of ['/', '/about', '/docs', '/contact', '/privacy', '/terms']) {
+    const res = await call(path);
+    assert.equal(res.status, 200, path);
+    const text = await res.text();
+    assert.ok(!text.includes(id) && !text.includes('Trail &amp; Log'), path);
+    for (const [, href] of text.matchAll(/href="(\/[^"#]*)/g)) assert.ok((await call(href)).status < 400, `${path} links to ${href}`);
+  }
+  await admin(`/builds/${id}/delete`, { method: 'POST' });
+});
+
+test('blocks form posts from other websites', async () => {
+  const res = await admin('/logout', { method: 'POST', headers: { 'sec-fetch-site': 'cross-site' } });
+  assert.equal(res.status, 403);
+});
+
+test('refuses files that are not builds, or too large, and leaves nothing behind', async () => {
+  const bad = await upload('bad.apk', Buffer.from('not a zip'));
+  assert.equal(bad.status, 422);
+  assert.match((await bad.json()).error, /isn’t a valid APK or IPA/);
+  const big = await admin('/api/uploads', sendJson({ filename: 'big.apk', size: 25 * 1024 * 1024 + 1 }));
+  assert.match((await big.json()).error, /over the 25 MB limit/);
+  const partial = await upload('app.apk', undefined, 9999);
+  assert.match((await partial.json()).error, /didn’t arrive/);
+  const { id } = await (await admin('/api/uploads', sendJson({ filename: 'a.apk', size: 5 }))).json();
+  assert.equal((await admin(`/api/uploads/${id}`, { method: 'DELETE' })).status, 204);
+  assert.deepEqual(await leftovers(), []);
+});
+
+test('uploads, shares and downloads an APK', async () => {
+  const { id, link } = await (await upload('app.apk')).json();
+  assert.equal(link, `https://builds.example.com/b/${id}`);
+  const html = await (await call(`/b/${id}`)).text();
+  assert.match(html, /Trail &amp; Log/);
+  const file = await get(`/b/${id}/download`);
+  assert.equal(file.headers.get('content-type'), 'application/vnd.android.package-archive');
+  // With remote storage the name is requested in the signed link, which simulators may ignore.
+  const named = r2 ? (await call(`/b/${id}/download`)).headers.get('location') : file.headers.get('content-disposition');
+  assert.match(named, /Trail-Log-2\.4\.1\.apk/);
+  assert.deepEqual(Buffer.from(await file.arrayBuffer()), fs.readFileSync(fixture('app.apk')));
+  await (await call(`/b/${id}/download`, { headers: { range: 'bytes=100-199' } })).arrayBuffer();
+  assert.match(await (await admin('/builds')).text(), r2 ? /class="count">2</ : /class="count">1</); // the name check above asked once more
+  assert.equal((await call(`/b/${id}/icon`)).headers.get('content-type'), 'image/svg+xml');
+
+  assert.equal((await admin(`/builds/${id}/delete`, { method: 'POST' })).status, 302);
+  assert.equal((await call(`/b/${id}/download`)).status, 404);
+  assert.deepEqual(await leftovers(), []);
+});
+
+test('a password locks every part of a build, and iOS can still install once unlocked', async () => {
+  const { id } = await (await upload('app.ipa')).json();
+  await admin(`/builds/${id}`, post({ password: 'open sesame', notes: '<script>alert(1)</script>' }));
+  for (const part of ['', '/download', '/icon', '/manifest.plist', '/qr.svg', '/download?t=1.x']) {
+    assert.equal((await call(`/b/${id}${part}`)).status, 401, part);
+  }
+  assert.equal((await call(`/b/${id}/unlock`, post({ password: 'nope' }))).status, 401);
+  const unlocked = cookieOf(await call(`/b/${id}/unlock`, post({ password: 'open sesame' })));
+  const html = await (await call(`/b/${id}`, { headers: { cookie: unlocked } })).text();
+  assert.doesNotMatch(html, /<script>alert/);
+
+  // The system installer follows these links with no cookies.
+  const install = html.match(/href="itms-services:\/\/\?action=download-manifest&amp;url=([^"]+)"/)[1];
+  const manifestUrl = decodeURIComponent(install);
+  assert.ok(manifestUrl.startsWith('https://builds.example.com/'));
+  const local = (url) => url.replace('https://builds.example.com', '');
+  const manifest = plist.parse(await (await call(local(manifestUrl))).text());
+  const { assets, metadata } = manifest.items[0];
+  assert.equal(metadata['bundle-identifier'], 'com.example.traillog');
+  const ipa = await get(local(assets[0].url));
+  assert.deepEqual(Buffer.from(await ipa.arrayBuffer()), fs.readFileSync(fixture('app.ipa')));
+
+  await admin(`/builds/${id}`, post({ password: 'changed' }));
+  assert.equal((await call(local(assets[0].url))).status, 401, 'changing the password revokes old links');
+});
+
+test('notes, expiry and password can be set before the link exists', async () => {
+  const { id } = await (await upload('app.apk', undefined, undefined, { notes: ' Try the <new> map ', expires: '3', password: 'open sesame' })).json();
+  assert.equal((await call(`/b/${id}`)).status, 401, 'locked from the start');
+  const unlocked = cookieOf(await call(`/b/${id}/unlock`, post({ password: 'open sesame' })));
+  assert.match(await (await call(`/b/${id}`, { headers: { cookie: unlocked } })).text(), />Try the &lt;new&gt; map</);
+  const saved = JSON.parse((await store.get(`meta/${id}.json`)).body);
+  assert.ok(Math.abs(saved.expires_at - Date.now() - 3 * 24 * 60 * 60 * 1000) < 60_000);
+  assert.ok(!JSON.stringify(saved).includes('open sesame'));
+  await admin(`/builds/${id}/delete`, { method: 'POST' });
+});
+
+test('new links default to 3 days, and existing builds keep their expiry', async () => {
+  const selected = /<option value="3" selected>/;
+  assert.match(await (await call('/')).text(), selected);
+  const { id } = await (await upload('app.apk')).json();
+  const page = await (await admin(`/builds/${id}`)).text();
+  assert.match(page, /<option value="3">/);
+  assert.doesNotMatch(page, selected);
+  await admin(`/builds/${id}/delete`, { method: 'POST' });
+});
+
+test('link passwords can have up to 20 characters', async () => {
+  const long = await upload('app.apk', undefined, undefined, { password: 'x'.repeat(21) });
+  assert.equal(long.status, 422);
+  assert.match((await long.json()).error, /up to 20 characters/);
+  const { id } = await (await upload('app.apk', undefined, undefined, { password: 'x'.repeat(20) })).json();
+  assert.equal((await call(`/b/${id}/unlock`, post({ password: 'x'.repeat(20) }))).status, 302);
+  assert.equal((await admin(`/builds/${id}`, post({ password: 'y'.repeat(21) }))).status, 422);
+  assert.equal((await call(`/b/${id}/unlock`, post({ password: 'x'.repeat(20) }))).status, 302, 'the old password still works');
+  await admin(`/builds/${id}/delete`, { method: 'POST' });
+});
+
+test('the install page shows app details, also for builds saved without them', async () => {
+  const { id } = await (await upload('app.apk')).json();
+  const key = `meta/${id}.json`;
+  const { details, ...old } = JSON.parse((await store.get(key)).body);
+  assert.equal(details.target_os, '35');
+  await store.put(key, Buffer.from(JSON.stringify(old)));
+  const page = await (await call(`/b/${id}`)).text();
+  assert.match(page, /Target Android version<\/dt><dd>Android 15</);
+  assert.match(page, /Expires in 13d 23h/);
+  assert.deepEqual(JSON.parse((await store.get(key)).body).details, details);
+  await admin(`/builds/${id}/delete`, { method: 'POST' });
+});
+
+test('the dashboard shows status and counts only visitors’ page views', async () => {
+  const { id } = await (await upload('app.apk', undefined, undefined, { expires: '1' })).json();
+  await call(`/b/${id}`);
+  await call(`/b/${id}`);
+  await admin(`/b/${id}`);
+  assert.equal(JSON.parse((await store.get(`meta/${id}.json`)).body).views, 2);
+  const page = async () => (await admin('/builds')).text();
+  assert.match(await page(), />Expires soon</);
+  assert.match(await page(), /class="left">23h</);
+  await admin(`/builds/${id}`, post({ expires: '' }));
+  assert.match(await page(), />Active</);
+  await admin(`/builds/${id}`, post({ expires: '0.00000001' }));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.match(await page(), />Expired</);
+  await admin(`/builds/${id}/delete`, { method: 'POST' });
+});
+
+test('testers can send feedback that only the admin sees', async () => {
+  const { id } = await (await upload('app.apk', undefined, undefined, { password: 'maps' })).json();
+  const send = (fields, headers) => call(`/b/${id}/feedback`, { ...post(fields), headers });
+  assert.equal((await send({ rating: '5' })).status, 401, 'needs the link password');
+  const unlocked = { cookie: cookieOf(await call(`/b/${id}/unlock`, post({ password: 'maps' }))) };
+  assert.equal((await send({ rating: '6' }, unlocked)).status, 422);
+  const invalid = await send({ rating: '4', email: 'nope', comment: 'Keep this' }, unlocked);
+  assert.equal(invalid.status, 422);
+  assert.match(await invalid.text(), />Keep this<\/textarea>/);
+  assert.equal((await send({ rating: '4', email: 'tester@example.com', comment: 'Crashes on <login>' }, unlocked)).status, 302);
+  assert.doesNotMatch(await (await call(`/b/${id}`, { headers: unlocked })).text(), /Crashes on/);
+  const page = await (await admin(`/builds/${id}`)).text();
+  assert.match(page, /4\.0 out of 5 from 1 rating/);
+  assert.match(page, /Crashes on &lt;login&gt;/);
+  for (let i = 0; i < 9; i++) await send({ rating: '1' }, unlocked);
+  assert.equal((await send({ rating: '1' }, unlocked)).status, 429);
+  await admin(`/builds/${id}/delete`, { method: 'POST' });
+  assert.deepEqual(await store.list(`feedback/${id}/`), []);
+});
+
+test('expired links stop working for visitors', async () => {
+  const { id } = await (await upload('app.apk')).json();
+  await admin(`/builds/${id}`, post({ expires: '0.00000001' }));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal((await call(`/b/${id}/download`)).status, 410);
+  assert.match(await (await admin(`/builds/${id}`)).text(), /Expired on </);
+  await admin(`/builds/${id}`, post({ expires: '7' }));
+  const day = (days) => new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  assert.ok((await (await admin(`/builds/${id}`)).text()).includes(`>${day(7)}</time>`), 'shows the earlier link expiry');
+  await admin(`/builds/${id}`, post({ expires: '' }));
+  assert.match(await (await admin(`/builds/${id}`)).text(), new RegExp(`Will expire on <time[^>]*>${day(14)}<`));
+  assert.equal((await call(`/b/${id}`)).status, 200);
+});
+
+test('large files arrive whole, and are refused once storage is full', async () => {
+  // A valid APK with 21 MB in front of it: three parts, with the zip data in the last.
+  const file = Buffer.concat([Buffer.alloc(21 * 1024 * 1024, 7), fs.readFileSync(fixture('app.apk'))]);
+  const fixed = shiftZip(file, 21 * 1024 * 1024);
+  const { id } = await (await upload('large.apk', fixed)).json();
+  const copy = Buffer.from(await (await get(`/b/${id}/download`)).arrayBuffer());
+  assert.ok(copy.equals(fixed));
+  const full = await admin('/api/uploads', sendJson({ filename: 'b.apk', size: 20 * 1024 * 1024 }));
+  assert.match((await full.json()).error, /Storage is full/);
+  await admin(`/builds/${id}/delete`, { method: 'POST' });
+});
+
+/** Corrects a zip's internal offsets after data was put in front of it. */
+function shiftZip(buf, by) {
+  const out = Buffer.from(buf);
+  const end = out.lastIndexOf(Buffer.from('PK\x05\x06', 'latin1'));
+  let at = out.readUInt32LE(end + 16) + by;
+  out.writeUInt32LE(at, end + 16);
+  for (let i = 0; i < out.readUInt16LE(end + 10); i++) {
+    out.writeUInt32LE(out.readUInt32LE(at + 42) + by, at + 42);
+    at += 46 + out.readUInt16LE(at + 28) + out.readUInt16LE(at + 30) + out.readUInt16LE(at + 32);
+  }
+  return out;
+}
+
+test('builds are deleted 14 days after upload', async () => {
+  const { id } = await (await upload('app.apk')).json();
+  const key = `meta/${id}.json`;
+  const age = async (days) => {
+    const build = JSON.parse((await store.get(key)).body);
+    await store.put(key, Buffer.from(JSON.stringify({ ...build, created_at: Date.now() - days * 24 * 60 * 60 * 1000 })));
+  };
+  await age(13.9);
+  assert.equal((await call(`/b/${id}`)).status, 200);
+  await age(14);
+  assert.equal((await call('/api/cron/cleanup')).status, 401);
+  const cron = await call('/api/cron/cleanup', { headers: { authorization: 'Bearer test-cron' } });
+  assert.equal(cron.status, 200);
+  assert.equal((await call(`/b/${id}`)).status, 404);
+  assert.equal((await leftovers()).some((k) => k.includes(id)), false);
+});
