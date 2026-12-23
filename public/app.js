@@ -96,16 +96,26 @@ document.addEventListener('change', (event) => {
 // Say it once, not again after a reload.
 if (document.querySelector('#deleted')) history.replaceState(null, '', location.pathname);
 
-document.addEventListener('input', (event) => {
-  if (event.target.id !== 'search') return;
-  const query = event.target.value.trim().toLowerCase();
+let platform = ''; // the chosen chip, kept when an upload refreshes the list
+
+/** Shows the builds that match both the chosen chip and the search. */
+function filterBuilds() {
+  const query = (document.querySelector('#search')?.value ?? '').trim().toLowerCase(); // no search box until the page has loaded with builds
   let shown = 0;
   for (const row of document.querySelectorAll('.builds tbody tr')) {
-    row.hidden = !row.textContent.toLowerCase().includes(query);
+    row.hidden = !row.textContent.toLowerCase().includes(query) || (platform !== '' && row.dataset.platform !== platform);
     if (!row.hidden) shown++;
     else row.querySelector('[name=id]').checked = false; // never delete what can't be seen
   }
+  for (const chip of document.querySelectorAll('[data-filter]')) chip.setAttribute('aria-pressed', chip.dataset.filter === platform);
   updatePicked();
   document.querySelector('#builds-form').hidden = shown === 0;
   document.querySelector('#no-match').hidden = shown > 0;
+}
+document.addEventListener('input', (event) => event.target.id === 'search' && filterBuilds());
+document.addEventListener('click', (event) => {
+  const chip = event.target.closest('[data-filter]');
+  if (!chip) return;
+  platform = chip.dataset.filter;
+  filterBuilds();
 });

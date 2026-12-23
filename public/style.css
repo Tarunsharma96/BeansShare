@@ -276,6 +276,27 @@ progress::-moz-progress-bar { background: var(--blue); }
 .name:focus-visible { outline: 0; }
 .name:focus-visible::after { outline: 2px solid var(--blue); outline-offset: -2px; }
 .copy { width: 1px; white-space: nowrap; }
+.storage { margin-bottom: 24px; padding: 18px 20px; }
+.storage h2 { font-size: 14px; font-weight: 400; letter-spacing: 0; color: var(--body); }
+.storage progress { height: 12px; margin: 12px 0 10px; }
+.storage .between { flex-wrap: wrap; gap: 6px 16px; font-size: 14px; }
+.storage .between > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.storage strong { font-size: 16px; }
+.storage b { font-weight: 600; color: var(--heading); }
+.storage p { max-width: none; margin: 6px 0 0; font-size: 14px; }
+.storage { --level: var(--success); }
+.storage.yellow { --level: #facc15; }
+.storage.orange { --level: #f97316; }
+.storage.red { --level: var(--error); }
+.storage.red strong { color: var(--error); }
+.storage progress::-webkit-progress-value { background: var(--level); }
+.storage progress::-moz-progress-bar { background: var(--level); }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+.chips button { min-height: 40px; padding: 0 14px; font-size: 14px; border-radius: 99px; }
+.chips button:hover { border-color: var(--muted); }
+.chips [aria-pressed=true] { color: var(--blue-dark); background: #eff6ff; border-color: var(--blue); }
+.chips span { font-weight: 500; color: var(--body); }
+.chips svg { width: 17px; height: 17px; }
 .bulk { display: flex; align-items: center; gap: 16px; min-height: 60px; padding: 10px 20px; border-bottom: 1px solid var(--line); }
 .bulk .check { flex: none; margin: 0; font-size: 14px; font-weight: 500; cursor: pointer; }
 .bulk #picked { font-size: 14px; }

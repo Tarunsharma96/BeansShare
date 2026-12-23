@@ -100,8 +100,8 @@ app.get('/builds/:id', (req, res) => res.redirect(`/admin/${encodeURIComponent(r
 
 app.get('/admin', async (req, res) => {
   if (!auth.isAdmin(req)) return res.send(views.loginPage());
-  const list = await builds.listBuilds();
-  res.send(views.dashboardPage(list, { maxBytes: config.maxUploadBytes, keepDays: config.keepDays, base: baseUrl(req), deleted: Number(req.query.deleted) || 0 }));
+  const [list, pending] = await Promise.all([builds.listBuilds(), builds.pendingBytes()]);
+  res.send(views.dashboardPage(list, { maxBytes: config.maxUploadBytes, keepDays: config.keepDays, base: baseUrl(req), deleted: Number(req.query.deleted) || 0, pending, maxStorage: config.maxStorageBytes, bucket: config.r2 && config.r2.bucket }));
 });
 
 // `only` comes from a row's own button, which ignores the ticked boxes.

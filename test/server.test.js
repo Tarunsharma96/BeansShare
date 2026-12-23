@@ -338,6 +338,8 @@ test('the dashboard shows status and counts only visitors’ page views', async 
   assert.equal(JSON.parse((await store.get(`meta/${id}.json`)).body).views, 2);
   const page = async () => (await admin('/admin')).text();
   assert.match(await page(), />Expires soon</);
+  assert.match(await page(), /<tr data-platform="android">/);
+  assert.match(await page(), /data-filter="android"/);
   assert.match(await page(), /class="left">23h</);
   await admin(`/admin/${id}`, post({ expires: '' }));
   assert.match(await page(), />Active</);
@@ -404,6 +406,14 @@ test('large files arrive whole, and are refused once storage is full', async () 
   const { id } = await (await upload('large.apk', fixed)).json();
   const copy = Buffer.from(await (await get(`/b/${id}/download`)).arrayBuffer());
   assert.ok(copy.equals(fixed));
+  const dashboard = async () => (await admin('/admin')).text();
+  assert.match(await dashboard(), /<strong>[\d.]+ MB left<\/strong>/);
+  assert.match(await dashboard(), /[\d.]+ MB used \(\d+%\)<\/span><span>Storage limit: <b>41 MB</);
+  assert.match(await dashboard(), /class="storage card yellow"/);
+  const started = await (await admin('/api/uploads', sendJson({ filename: 'c.apk', size: 17 * 1024 * 1024 }))).json();
+  assert.match(await dashboard(), /Includes 17 MB for unfinished uploads\.<\/p>\s*<p>Delete builds/);
+  assert.match(await dashboard(), /class="storage card red"/);
+  await admin(`/api/uploads/${started.id}`, { method: 'DELETE' });
   const full = await admin('/api/uploads', sendJson({ filename: 'b.apk', size: 20 * 1024 * 1024 }));
   assert.match((await full.json()).error, /Storage is full/);
   await admin(`/admin/${id}/delete`, { method: 'POST' });
