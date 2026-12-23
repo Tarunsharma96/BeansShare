@@ -4,6 +4,7 @@ Upload an Android APK or iOS IPA, get a link and QR code, and let testers instal
 
 - Reads the app's name, icon, version and minimum OS from the file
 - Install page that adapts to Android, iPhone and desktop
+- Uploading without an account, up to 20 builds or 2 GB a day per visitor
 - Optional password, expiry date and release notes for each link
 - Download counts, search and delete
 - Files up to 500 MB, deleted automatically 14 days after upload (`MAX_UPLOAD_MB` and `KEEP_DAYS`)
@@ -20,7 +21,7 @@ npm install
 npm start
 ```
 
-Open http://localhost:3000. The public homepage is at `/`, and your builds are at `/builds` once you log in. The first start creates an admin password and saves it as `ADMIN_PASSWORD` in `.env`. Change it there and restart; that also signs everyone out.
+Open http://localhost:3000. The public homepage is at `/`, and anyone who can open it can upload. All builds are listed at `/admin`, which asks for the admin password. The first start creates an admin password and saves it as `ADMIN_PASSWORD` in `.env`. Change it there and restart; that also signs everyone out.
 
 On your own computer, share links use its Wi-Fi address, so phones on the same network can open them. Settings are described in `.env.example`.
 

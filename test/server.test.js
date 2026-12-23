@@ -7,7 +7,7 @@ import { after, before, test } from 'node:test';
 import zlib from 'node:zlib';
 import * as plist from 'plist';
 import yauzl from 'yauzl';
-import { parseApk } from '../lib/apk.js';
+import { parseApk, readTable, resolve } from '../lib/apk.js';
 import { drawIcon } from '../lib/drawable.js';
 import { parseBuild } from '../lib/parse.js';
 import { createDiskStore } from '../lib/store-disk.js';
@@ -39,15 +39,15 @@ const parse = (name) => {
   return parseBuild(async (start, end) => file.subarray(start, end), file.length);
 };
 /** Uploads the way the page does. `size` can be set to claim something other than the truth. */
-async function upload(name, body = fs.readFileSync(fixture(name)), size = body.length, settings = {}) {
-  const started = await admin('/api/uploads', sendJson({ filename: name, size }));
+async function upload(name, body = fs.readFileSync(fixture(name)), size = body.length, settings = {}, send = admin) {
+  const started = await send('/api/uploads', sendJson({ filename: name, size }));
   if (started.status !== 201) return started;
   const { id, partSize, parts } = await started.json();
   for (const [i, url] of parts.entries()) {
     const options = { method: 'PUT', body: body.subarray(i * partSize, (i + 1) * partSize) };
-    assert.equal((await (r2 ? fetch(url, options) : admin(url, options))).status, 200);
+    assert.equal((await (r2 ? fetch(url, options) : send(url, options))).status, 200);
   }
-  return admin(`/api/uploads/${id}/finish`, sendJson(settings));
+  return send(`/api/uploads/${id}/finish`, sendJson(settings));
 }
 /** Gets a file the way a phone does, following the redirect to storage. */
 const get = (url, options) => call(url, { redirect: 'follow', ...options });
@@ -64,7 +64,7 @@ before(async () => {
     server.stdout.once('data', resolve);
     server.once('exit', () => reject(new Error('The server did not start')));
   });
-  const res = await call('/login', post({ password: 'test-only' }));
+  const res = await call('/admin/login', post({ password: 'test-only' }));
   assert.equal(res.status, 302);
   cookie = cookieOf(res);
 });
@@ -135,11 +135,79 @@ test('reads IPA details and converts its icon', async () => {
 });
 
 test('managing builds needs the admin password', async () => {
-  assert.equal((await call('/builds')).headers.get('location'), '/login');
-  assert.equal((await call('/api/uploads', sendJson({ filename: 'a.apk', size: 1 }))).status, 401);
-  assert.equal((await call('/login', post({ password: 'wrong' }))).status, 401);
-  assert.equal((await call('/builds', { headers: { cookie: 'session=99999999999999.forged' } })).status, 302);
+  const { id } = await (await upload('app.apk')).json();
+  const page = await (await call('/admin')).text();
+  assert.match(page, /action="\/admin\/login"/);
+  assert.ok(!page.includes(id));
+  assert.equal((await call(`/admin/${id}`)).headers.get('location'), '/admin');
+  assert.equal((await call(`/admin/${id}`, post({ notes: 'x' }))).headers.get('location'), '/admin');
+  assert.equal((await call(`/admin/${id}/delete`, { method: 'POST' })).headers.get('location'), '/admin');
+  assert.equal((await call(`/b/${id}`)).status, 200, 'not deleted');
+  assert.equal((await call('/builds')).headers.get('location'), '/admin');
+  await admin(`/admin/${id}/delete`, { method: 'POST' });
+  assert.equal((await call('/admin/login', post({ password: 'wrong' }))).status, 401);
+  assert.equal((await call('/admin', { headers: { cookie: 'session=99999999999999.forged' } })).headers.get('set-cookie'), null);
+  assert.match(await (await call('/admin', { headers: { cookie: 'session=99999999999999.forged' } })).text(), /Admin login/);
 });
+
+test('anyone can upload, within a daily limit', async () => {
+  const visitor = (name, settings) => upload(name, undefined, undefined, settings, call);
+  const res = await visitor('app.apk', { password: 'maps' });
+  assert.equal(res.status, 201);
+  const { id, url } = await res.json();
+  assert.equal(url, `/b/${id}`);
+  assert.equal((await call(`/b/${id}/qr.svg`)).status, 401);
+  assert.equal((await call(`/b/${id}/qr.svg`, { headers: { cookie: cookieOf(res) } })).status, 200, 'the uploader sees their QR code');
+  assert.match(await (await admin('/admin')).text(), new RegExp(id));
+  assert.equal((await call(`/api/uploads/${id}`, { method: 'DELETE' })).status, 204);
+  assert.equal((await admin(`/b/${id}`)).status, 200, 'a finished build can’t be cancelled');
+
+  const ids = [id];
+  while (ids.length < 20) ids.push((await (await visitor('app.apk')).json()).id);
+  const refused = await visitor('app.apk');
+  assert.equal(refused.status, 422);
+  assert.match((await refused.json()).error, /daily limit/);
+  const own = await upload('app.apk');
+  assert.equal(own.status, 201, 'the admin isn’t limited');
+  ids.push((await own.json()).id);
+  await Promise.all(ids.map((each) => admin(`/admin/${each}/delete`, { method: 'POST' })));
+});
+
+test('files made to keep the reader busy are refused', async () => {
+  const reference = { type: 1, data: 0x7f010000, string: null };
+  const vector = { name: 'vector', attrs: new Map(), children: [{ name: 'path', attrs: new Map([[0x01010404, { type: 3, data: 0, string: 'loop.xml' }]]), children: [] }] };
+  const loop = { name: 'selector', attrs: new Map(), children: [{ name: 'item', attrs: new Map([[0x010101a5, { type: 3, data: 0, string: 'loop.xml' }]]), children: [] }] };
+  const layer = (name) => ({ name, attrs: new Map(), children: [vector] });
+  const icon = [{ name: 'adaptive-icon', attrs: new Map(), children: [layer('background'), layer('foreground')] }];
+  const tools = { readXml: () => [loop], isBitmap: () => false, resolve: (v) => [v] };
+  await assert.rejects(drawIcon({ read: async () => Buffer.from('x') }, icon, null, tools), /nested colours/);
+  assert.throws(() => resolve(reference, readTable(circularTable())), /Too many references/);
+});
+
+/** A resource table in which one resource has 50 versions that all refer to itself. */
+function circularTable() {
+  const type = Buffer.alloc(20 + 64 + 4 + 16);
+  type.writeUInt16LE(0x0201, 0);
+  type.writeUInt16LE(84, 2);
+  type.writeUInt32LE(type.length, 4);
+  type[8] = 1;
+  type.writeUInt32LE(1, 12); // one entry
+  type.writeUInt32LE(88, 16);
+  type.writeUInt16LE(8, 88);
+  type[88 + 8 + 3] = 1; // a reference
+  type.writeUInt32LE(0x7f010000, 88 + 12);
+  const head = Buffer.alloc(12);
+  head.writeUInt16LE(0x0200, 0);
+  head.writeUInt16LE(12, 2);
+  head.writeUInt32LE(0x7f, 8);
+  const body = Buffer.concat([head, ...Array(50).fill(type)]);
+  body.writeUInt32LE(body.length, 4);
+  const table = Buffer.concat([Buffer.alloc(12), body]);
+  table.writeUInt16LE(0x0002, 0);
+  table.writeUInt16LE(12, 2);
+  table.writeUInt32LE(table.length, 4);
+  return table;
+}
 
 test('visitors see the public pages but no builds', async () => {
   const { id } = await (await upload('app.apk')).json();
@@ -150,7 +218,7 @@ test('visitors see the public pages but no builds', async () => {
     assert.ok(!text.includes(id) && !text.includes('Trail &amp; Log'), path);
     for (const [, href] of text.matchAll(/href="(\/[^"#]*)/g)) assert.ok((await call(href)).status < 400, `${path} links to ${href}`);
   }
-  await admin(`/builds/${id}/delete`, { method: 'POST' });
+  await admin(`/admin/${id}/delete`, { method: 'POST' });
 });
 
 test('blocks form posts from other websites', async () => {
@@ -183,17 +251,17 @@ test('uploads, shares and downloads an APK', async () => {
   assert.match(named, /Trail-Log-2\.4\.1\.apk/);
   assert.deepEqual(Buffer.from(await file.arrayBuffer()), fs.readFileSync(fixture('app.apk')));
   await (await call(`/b/${id}/download`, { headers: { range: 'bytes=100-199' } })).arrayBuffer();
-  assert.match(await (await admin('/builds')).text(), r2 ? /class="count">2</ : /class="count">1</); // the name check above asked once more
+  assert.match(await (await admin('/admin')).text(), r2 ? /class="count">2</ : /class="count">1</); // the name check above asked once more
   assert.equal((await call(`/b/${id}/icon`)).headers.get('content-type'), 'image/svg+xml');
 
-  assert.equal((await admin(`/builds/${id}/delete`, { method: 'POST' })).status, 302);
+  assert.equal((await admin(`/admin/${id}/delete`, { method: 'POST' })).status, 302);
   assert.equal((await call(`/b/${id}/download`)).status, 404);
   assert.deepEqual(await leftovers(), []);
 });
 
 test('a password locks every part of a build, and iOS can still install once unlocked', async () => {
   const { id } = await (await upload('app.ipa')).json();
-  await admin(`/builds/${id}`, post({ password: 'open sesame', notes: '<script>alert(1)</script>' }));
+  await admin(`/admin/${id}`, post({ password: 'open sesame', notes: '<script>alert(1)</script>' }));
   for (const part of ['', '/download', '/icon', '/manifest.plist', '/qr.svg', '/download?t=1.x']) {
     assert.equal((await call(`/b/${id}${part}`)).status, 401, part);
   }
@@ -213,7 +281,7 @@ test('a password locks every part of a build, and iOS can still install once unl
   const ipa = await get(local(assets[0].url));
   assert.deepEqual(Buffer.from(await ipa.arrayBuffer()), fs.readFileSync(fixture('app.ipa')));
 
-  await admin(`/builds/${id}`, post({ password: 'changed' }));
+  await admin(`/admin/${id}`, post({ password: 'changed' }));
   assert.equal((await call(local(assets[0].url))).status, 401, 'changing the password revokes old links');
 });
 
@@ -225,17 +293,17 @@ test('notes, expiry and password can be set before the link exists', async () =>
   const saved = JSON.parse((await store.get(`meta/${id}.json`)).body);
   assert.ok(Math.abs(saved.expires_at - Date.now() - 3 * 24 * 60 * 60 * 1000) < 60_000);
   assert.ok(!JSON.stringify(saved).includes('open sesame'));
-  await admin(`/builds/${id}/delete`, { method: 'POST' });
+  await admin(`/admin/${id}/delete`, { method: 'POST' });
 });
 
 test('new links default to 3 days, and existing builds keep their expiry', async () => {
   const selected = /<option value="3" selected>/;
   assert.match(await (await call('/')).text(), selected);
   const { id } = await (await upload('app.apk')).json();
-  const page = await (await admin(`/builds/${id}`)).text();
+  const page = await (await admin(`/admin/${id}`)).text();
   assert.match(page, /<option value="3">/);
   assert.doesNotMatch(page, selected);
-  await admin(`/builds/${id}/delete`, { method: 'POST' });
+  await admin(`/admin/${id}/delete`, { method: 'POST' });
 });
 
 test('link passwords can have up to 20 characters', async () => {
@@ -244,9 +312,9 @@ test('link passwords can have up to 20 characters', async () => {
   assert.match((await long.json()).error, /up to 20 characters/);
   const { id } = await (await upload('app.apk', undefined, undefined, { password: 'x'.repeat(20) })).json();
   assert.equal((await call(`/b/${id}/unlock`, post({ password: 'x'.repeat(20) }))).status, 302);
-  assert.equal((await admin(`/builds/${id}`, post({ password: 'y'.repeat(21) }))).status, 422);
+  assert.equal((await admin(`/admin/${id}`, post({ password: 'y'.repeat(21) }))).status, 422);
   assert.equal((await call(`/b/${id}/unlock`, post({ password: 'x'.repeat(20) }))).status, 302, 'the old password still works');
-  await admin(`/builds/${id}/delete`, { method: 'POST' });
+  await admin(`/admin/${id}/delete`, { method: 'POST' });
 });
 
 test('the install page shows app details, also for builds saved without them', async () => {
@@ -259,7 +327,7 @@ test('the install page shows app details, also for builds saved without them', a
   assert.match(page, /Target Android version<\/dt><dd>Android 15</);
   assert.match(page, /Expires in 13d 23h/);
   assert.deepEqual(JSON.parse((await store.get(key)).body).details, details);
-  await admin(`/builds/${id}/delete`, { method: 'POST' });
+  await admin(`/admin/${id}/delete`, { method: 'POST' });
 });
 
 test('the dashboard shows status and counts only visitors’ page views', async () => {
@@ -268,15 +336,15 @@ test('the dashboard shows status and counts only visitors’ page views', async 
   await call(`/b/${id}`);
   await admin(`/b/${id}`);
   assert.equal(JSON.parse((await store.get(`meta/${id}.json`)).body).views, 2);
-  const page = async () => (await admin('/builds')).text();
+  const page = async () => (await admin('/admin')).text();
   assert.match(await page(), />Expires soon</);
   assert.match(await page(), /class="left">23h</);
-  await admin(`/builds/${id}`, post({ expires: '' }));
+  await admin(`/admin/${id}`, post({ expires: '' }));
   assert.match(await page(), />Active</);
-  await admin(`/builds/${id}`, post({ expires: '0.00000001' }));
+  await admin(`/admin/${id}`, post({ expires: '0.00000001' }));
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.match(await page(), />Expired</);
-  await admin(`/builds/${id}/delete`, { method: 'POST' });
+  await admin(`/admin/${id}/delete`, { method: 'POST' });
 });
 
 test('testers can send feedback that only the admin sees', async () => {
@@ -290,26 +358,26 @@ test('testers can send feedback that only the admin sees', async () => {
   assert.match(await invalid.text(), />Keep this<\/textarea>/);
   assert.equal((await send({ rating: '4', email: 'tester@example.com', comment: 'Crashes on <login>' }, unlocked)).status, 302);
   assert.doesNotMatch(await (await call(`/b/${id}`, { headers: unlocked })).text(), /Crashes on/);
-  const page = await (await admin(`/builds/${id}`)).text();
+  const page = await (await admin(`/admin/${id}`)).text();
   assert.match(page, /4\.0 out of 5 from 1 rating/);
   assert.match(page, /Crashes on &lt;login&gt;/);
   for (let i = 0; i < 9; i++) await send({ rating: '1' }, unlocked);
   assert.equal((await send({ rating: '1' }, unlocked)).status, 429);
-  await admin(`/builds/${id}/delete`, { method: 'POST' });
+  await admin(`/admin/${id}/delete`, { method: 'POST' });
   assert.deepEqual(await store.list(`feedback/${id}/`), []);
 });
 
 test('expired links stop working for visitors', async () => {
   const { id } = await (await upload('app.apk')).json();
-  await admin(`/builds/${id}`, post({ expires: '0.00000001' }));
+  await admin(`/admin/${id}`, post({ expires: '0.00000001' }));
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal((await call(`/b/${id}/download`)).status, 410);
-  assert.match(await (await admin(`/builds/${id}`)).text(), /Expired on </);
-  await admin(`/builds/${id}`, post({ expires: '7' }));
+  assert.match(await (await admin(`/admin/${id}`)).text(), /Expired on </);
+  await admin(`/admin/${id}`, post({ expires: '7' }));
   const day = (days) => new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-  assert.ok((await (await admin(`/builds/${id}`)).text()).includes(`>${day(7)}</time>`), 'shows the earlier link expiry');
-  await admin(`/builds/${id}`, post({ expires: '' }));
-  assert.match(await (await admin(`/builds/${id}`)).text(), new RegExp(`Will expire on <time[^>]*>${day(14)}<`));
+  assert.ok((await (await admin(`/admin/${id}`)).text()).includes(`>${day(7)}</time>`), 'shows the earlier link expiry');
+  await admin(`/admin/${id}`, post({ expires: '' }));
+  assert.match(await (await admin(`/admin/${id}`)).text(), new RegExp(`Will expire on <time[^>]*>${day(14)}<`));
   assert.equal((await call(`/b/${id}`)).status, 200);
 });
 
@@ -322,7 +390,7 @@ test('large files arrive whole, and are refused once storage is full', async () 
   assert.ok(copy.equals(fixed));
   const full = await admin('/api/uploads', sendJson({ filename: 'b.apk', size: 20 * 1024 * 1024 }));
   assert.match((await full.json()).error, /Storage is full/);
-  await admin(`/builds/${id}/delete`, { method: 'POST' });
+  await admin(`/admin/${id}/delete`, { method: 'POST' });
 });
 
 /** Corrects a zip's internal offsets after data was put in front of it. */

@@ -11,7 +11,6 @@ async function api(method, url, body) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const error = new Error(data.error ?? `The upload failed (error ${res.status}). Try again.`);
-    error.status = res.status;
     error.final = res.status < 500; // the file or request was refused, so retrying can't help
     throw error;
   }
@@ -74,8 +73,6 @@ if (box) {
   const input = $('input[type=file]');
   let file;
   const form = $('form');
-  const formError = $('#form-error');
-  const adminField = $('#admin-password');
   let state = 'idle';
   let running; // the AbortController of the current upload
 
@@ -100,26 +97,12 @@ if (box) {
   const refreshList = async () => {
     const list = document.querySelector('#build-list');
     if (!list) return;
-    const text = await fetch('/builds').then((res) => res.text());
+    const text = await fetch('/admin').then((res) => res.text());
     const fresh = new DOMParser().parseFromString(text, 'text/html').querySelector('#build-list');
     if (!fresh) return;
     list.replaceWith(fresh);
     localDates(fresh);
     document.querySelector('#search')?.dispatchEvent(new Event('input', { bubbles: true })); // keep the search applied
-  };
-
-  /** Asks for the admin password only when the visitor isn't signed in. */
-  const setAdmin = (value) => {
-    box.dataset.admin = value ? 'yes' : 'no';
-    $('.admin-field').hidden = value;
-    adminField.disabled = value;
-    adminField.value = '';
-  };
-  setAdmin(box.dataset.admin === 'yes');
-
-  const showFormError = (message) => {
-    formError.textContent = message;
-    formError.hidden = !message;
   };
 
   const upload = async () => {
@@ -148,10 +131,7 @@ if (box) {
     } catch (err) {
       if (uploadId) fetch(`/api/uploads/${uploadId}`, { method: 'DELETE' }).catch(() => {});
       if (abort.signal.aborted) return;
-      if (err.status !== 401) return fail(err.message, !err.final);
-      setAdmin(false); // the session ran out: ask again, keeping what was filled in
-      showFormError('You’ve been signed out. Enter the admin password to continue.');
-      show('settings');
+      fail(err.message, !err.final);
     } finally {
       $('[data-action=cancel]').hidden = false;
     }
@@ -161,7 +141,6 @@ if (box) {
     running?.abort();
     input.value = '';
     form.reset();
-    showFormError('');
     show('idle');
   };
 
@@ -184,32 +163,13 @@ if (box) {
     for (const mark of box.querySelectorAll('[data-mark]')) mark.hidden = mark.dataset.mark !== (type ?? 'other');
     if (!type) return fail('Choose a file that ends in .apk or .ipa.', false);
     if (file.size > Number(box.dataset.max)) return fail(`This file is over the ${fileSize(Number(box.dataset.max))} limit.`, false);
-    showFormError('');
     show('settings');
     $('#notes').focus({ preventScroll: true });
   };
 
-  const signIn = async () => {
-    const button = $('form .primary');
-    button.disabled = true;
-    const res = await fetch('/login', { method: 'POST', body: new URLSearchParams({ password: adminField.value }) }).catch(() => null);
-    button.disabled = false;
-    if (res?.ok) {
-      setAdmin(true);
-      const logIn = document.querySelector('#log-in');
-      if (logIn) Object.assign(logIn, { href: '/builds', textContent: 'Dashboard' });
-      return true;
-    }
-    showFormError(
-      res?.status === 401 ? 'That admin password isn’t right.' : res?.status === 429 ? 'Too many tries. Wait 15 minutes and try again.' : 'Couldn’t sign in. Check your connection and try again.',
-    );
-    return false;
-  };
-
-  form.addEventListener('submit', async (event) => {
+  form.addEventListener('submit', (event) => {
     event.preventDefault();
-    showFormError('');
-    if (box.dataset.admin === 'yes' || (await signIn())) upload();
+    upload();
   });
 
   input.addEventListener('change', () => choose(input.files[0]));

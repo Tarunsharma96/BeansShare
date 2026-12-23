@@ -53,8 +53,7 @@ function baseUrl(req) {
 
 function requireAdmin(req, res, next) {
   if (auth.isAdmin(req)) return next();
-  if (req.path.startsWith('/api/')) return res.status(401).json({ error: 'You’ve been signed out. Reload the page and sign in.' });
-  res.redirect('/login');
+  res.redirect('/admin');
 }
 
 // ---- Public pages ----
@@ -77,9 +76,7 @@ app.get('/qr.svg', async (req, res) => res.type('svg').send(await qrCode(baseUrl
 
 // ---- Signing in ----
 
-app.get('/login', (req, res) => (auth.isAdmin(req) ? res.redirect('/builds') : res.send(views.loginPage())));
-
-app.post('/login', form, (req, res) => {
+app.post('/admin/login', form, (req, res) => {
   const key = `admin|${req.ip}`;
   if (auth.isBlocked(key)) return res.status(429).send(views.loginPage('Too many tries. Wait 15 minutes and try again.'));
   if (!auth.checkAdminPassword(req.body?.password)) {
@@ -87,7 +84,7 @@ app.post('/login', form, (req, res) => {
     return res.status(401).send(views.loginPage('That password isn’t right.'));
   }
   auth.signIn(req, res);
-  res.redirect('/builds');
+  res.redirect('/admin');
 });
 
 app.post('/logout', (req, res) => {
@@ -95,19 +92,28 @@ app.post('/logout', (req, res) => {
   res.redirect('/');
 });
 
+// These pages used to be elsewhere.
+app.get(['/login', '/builds'], (req, res) => res.redirect('/admin'));
+app.get('/builds/:id', (req, res) => res.redirect(`/admin/${encodeURIComponent(req.params.id)}`));
+
 // ---- Managing builds ----
 
-app.get('/builds', requireAdmin, async (req, res) => {
+app.get('/admin', async (req, res) => {
+  if (!auth.isAdmin(req)) return res.send(views.loginPage());
   const list = await builds.listBuilds();
   res.send(views.dashboardPage(list, { maxBytes: config.maxUploadBytes, keepDays: config.keepDays, base: baseUrl(req) }));
 });
+
+// ---- Uploading, open to everyone ----
 
 // Files go from the browser straight to storage in parts, because Vercel refuses large
 // request bodies: start here, PUT each part to the address given, then finish.
 const json = express.json({ limit: '10kb' });
 
-app.post('/api/uploads', requireAdmin, json, async (req, res) => {
-  res.status(201).json(await builds.startUpload({ filename: req.body?.filename, size: req.body?.size }));
+app.post('/api/uploads', json, async (req, res) => {
+  const visitor = auth.isAdmin(req) ? null : auth.visitorId(req); // visitors have a daily limit
+  if (visitor && auth.isBlocked(`upload|${visitor}`)) throw new BuildError('Too many uploads failed. Wait 15 minutes and try again.');
+  res.status(201).json(await builds.startUpload({ filename: req.body?.filename, size: req.body?.size, visitor }));
 });
 
 /** Reads the notes, expiry and password fields. `build` is the one being changed, if any. */
@@ -123,20 +129,28 @@ function linkSettings(body, build) {
 }
 
 // The settings arrive with the last step, so a password protects the link from its first moment.
-app.post('/api/uploads/:id/finish', requireAdmin, express.json({ limit: '50kb' }), async (req, res) => {
+app.post('/api/uploads/:id/finish', express.json({ limit: '50kb' }), async (req, res) => {
   const { id } = req.params;
-  await builds.finishUpload(id, linkSettings(req.body));
-  res.status(201).json({ id, url: `/builds/${id}`, link: `${baseUrl(req)}/b/${id}` });
+  const admin = auth.isAdmin(req);
+  let build;
+  try {
+    build = await builds.finishUpload(id, linkSettings(req.body));
+  } catch (err) {
+    if (!admin) auth.recordFailure(`upload|${auth.visitorId(req)}`);
+    throw err;
+  }
+  if (build.password_hash && !admin) auth.unlock(req, res, build); // they just chose the password
+  res.status(201).json({ id, url: admin ? `/admin/${id}` : `/b/${id}`, link: `${baseUrl(req)}/b/${id}` });
 });
 
-app.delete('/api/uploads/:id', requireAdmin, async (req, res) => {
+app.delete('/api/uploads/:id', async (req, res) => {
   await builds.cancelUpload(req.params.id);
   res.status(204).end();
 });
 
 // Without R2, this server is the storage and takes the parts itself.
 if (!config.r2) {
-  app.put('/api/uploads/parts/:upload/:part', requireAdmin, async (req, res) => {
+  app.put('/api/uploads/parts/:upload/:part', async (req, res) => {
     const { upload, part } = req.params;
     if (!/^[\da-f-]{36}$/.test(upload) || !/^\d{1,5}$/.test(part) || !builds.store.hasUpload(upload)) return res.status(404).end();
     if (!(Number(req.get('content-length')) <= builds.PART_SIZE)) return res.status(413).end();
@@ -157,7 +171,7 @@ async function loadBuild(req, res, next) {
   res.status(404).send(views.messagePage('Build not found', `The link may be mistyped, or the build may have been deleted. Builds are kept for ${config.keepDays} days.`));
 }
 
-app.get('/builds/:id', requireAdmin, loadBuild, async (req, res) => {
+app.get('/admin/:id', requireAdmin, loadBuild, async (req, res) => {
   const base = baseUrl(req);
   res.send(
     views.managePage(req.build, {
@@ -170,14 +184,14 @@ app.get('/builds/:id', requireAdmin, loadBuild, async (req, res) => {
   );
 });
 
-app.post('/builds/:id', requireAdmin, loadBuild, form, async (req, res) => {
+app.post('/admin/:id', requireAdmin, loadBuild, form, async (req, res) => {
   await builds.saveSettings(req.build.id, linkSettings(req.body, req.build));
-  res.redirect(`/builds/${req.build.id}?saved`);
+  res.redirect(`/admin/${req.build.id}?saved`);
 });
 
-app.post('/builds/:id/delete', requireAdmin, loadBuild, async (req, res) => {
+app.post('/admin/:id/delete', requireAdmin, loadBuild, async (req, res) => {
   await builds.deleteBuild(req.build.id);
-  res.redirect('/builds');
+  res.redirect('/admin');
 });
 
 // ---- Shared links ----
