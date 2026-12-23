@@ -65,6 +65,17 @@ document.addEventListener('reset', (event) => {
   for (const button of event.target.querySelectorAll('[data-reveal]')) reveal(button, false);
 });
 
+// Shows or hides the form a button controls, ready to type in.
+document.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-toggle]');
+  if (!button) return;
+  const form = document.getElementById(button.dataset.toggle);
+  form.hidden = !form.hidden;
+  button.setAttribute('aria-expanded', !form.hidden);
+  if (form.hidden) form.reset();
+  else form.querySelector('input').select();
+});
+
 // The question is on the button if there are several, or else on the form.
 document.addEventListener('submit', (event) => {
   const question = event.submitter?.dataset.confirm ?? event.target.dataset.confirm;

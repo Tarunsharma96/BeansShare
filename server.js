@@ -148,6 +148,18 @@ app.post('/admin/teams/:team', requireAdmin, form, async (req, res) => {
   res.redirect(`/admin/teams?done=added#${encodeURIComponent(team)}`);
 });
 
+app.post('/admin/teams/:team/rename', requireAdmin, form, async (req, res) => {
+  const { team } = req.params;
+  const newName = req.body?.name;
+  try {
+    await emails.renameTeam(team, newName);
+  } catch (err) {
+    if (!(err instanceof BuildError)) throw err;
+    return sendTeamsPage(res.status(422), { nameError: err.message, newName, at: team });
+  }
+  res.redirect(`/admin/teams?done=renamed#${encodeURIComponent(team)}`);
+});
+
 app.post('/admin/teams/:team/delete', requireAdmin, async (req, res) => {
   await emails.deleteTeam(req.params.team);
   res.redirect('/admin/teams?done=deleted');

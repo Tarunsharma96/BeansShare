@@ -403,6 +403,17 @@ test('new links are emailed to the teams the admin chooses', async () => {
   assert.match(await (await admin('/admin')).text(), /name="teams" value="[\w-]{11}" checked> QA &lt;team&gt; <span>2</);
   assert.doesNotMatch(await (await call('/')).text(), /name="teams"|Developers/, 'visitors don’t see teams');
 
+  // Renaming keeps the addresses.
+  const rename = (id, name, send) => change(`/${id}/rename`, { name }, send);
+  assert.equal((await rename(dev, 'Hacked', call)).headers.get('location'), '/admin');
+  assert.equal((await rename(dev, 'Dev Team')).status, 302);
+  assert.match(await (await admin('/admin/teams')).text(), /<h2>Dev Team<\/h2>[\s\S]*cat@example\.com/);
+  const taken = await rename(dev, 'QA <team>');
+  assert.equal(taken.status, 422);
+  assert.match(await taken.text(), /value="QA &lt;team&gt;"[\s\S]*already a team called QA/);
+  assert.equal((await rename(dev, 'DEV team')).status, 302, 'its own name can change case');
+  assert.equal((await rename(dev, 'Developers')).status, 302);
+
   // The chosen teams get it; people in two teams get it once.
   const sent = await share({ teams: [qa], password: 'maps1', notes: 'Try <b>maps</b>' });
   assert.equal(sent.emailed, 2);

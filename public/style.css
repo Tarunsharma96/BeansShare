@@ -437,6 +437,8 @@ progress::-moz-progress-bar { background: var(--blue); }
 .teams .hint { max-width: none; margin: 10px 0 0; font-size: 14px; }
 .teams > .hint { margin-top: 20px; }
 .teams .between { flex-wrap: wrap; }
+.teams .between .row { flex-wrap: wrap; gap: 8px; }
+.teams .rename { margin-bottom: 20px; }
 .teams h2 { min-width: 0; overflow-wrap: anywhere; }
 .choose-teams { margin: 20px 0 0; padding: 0; border: 0; }
 .choose-teams legend { margin-bottom: 8px; padding: 0; font-size: 14px; font-weight: 500; color: var(--heading); }
