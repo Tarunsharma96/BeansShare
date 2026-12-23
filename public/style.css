@@ -267,7 +267,7 @@ progress::-moz-progress-bar { background: var(--blue); }
 .app-cell > div { display: flex; align-items: center; gap: 14px; }
 .app-cell .icon { width: 44px; height: 44px; }
 .version span { display: block; color: var(--body); }
-.left { white-space: nowrap; }
+.left, .version, .builds td:has(.tag) { white-space: nowrap; }
 .locked .lucide { width: 16px; height: 16px; margin-left: 4px; color: var(--body); vertical-align: -3px; }
 .builds .tag { white-space: nowrap; }
 .who span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -275,8 +275,20 @@ progress::-moz-progress-bar { background: var(--blue); }
 .name::after { content: ''; position: absolute; inset: 0; } /* the whole row opens the build */
 .name:focus-visible { outline: 0; }
 .name:focus-visible::after { outline: 2px solid var(--blue); outline-offset: -2px; }
-.copy { width: 1px; }
-.builds button { position: relative; min-width: 104px; }
+.copy { width: 1px; white-space: nowrap; }
+.bulk { display: flex; align-items: center; gap: 16px; min-height: 60px; padding: 10px 20px; border-bottom: 1px solid var(--line); }
+.bulk .check { flex: none; margin: 0; font-size: 14px; font-weight: 500; cursor: pointer; }
+.bulk #picked { font-size: 14px; }
+.bulk button { margin-left: auto; }
+.bulk button span { margin-left: -4px; } /* the gap already leaves a space */
+.bulk button:disabled { color: var(--body); background: var(--grey); border-color: var(--line); opacity: 0.6; cursor: not-allowed; }
+.builds .pick { width: 1px; padding-right: 0; }
+.pick label { position: relative; z-index: 1; display: grid; place-items: center; width: 36px; height: 36px; margin: 0 -4px 0 -9px; cursor: pointer; }
+.pick input { width: 18px; min-height: 18px; accent-color: var(--blue); cursor: pointer; }
+.builds tr:has(.pick :checked) { background: #eff6ff; }
+#deleted { margin: 20px 0 0; }
+.builds button { position: relative; min-width: 104px; vertical-align: middle; }
+.builds .remove { min-width: 0; width: 40px; margin-left: 8px; padding: 0; }
 .empty { margin-top: 20px; padding: 48px 24px; text-align: center; }
 .empty .lucide { width: 36px; height: 36px; margin-bottom: 12px; color: var(--muted); }
 .empty p { margin-inline: auto; }
@@ -362,13 +374,15 @@ progress::-moz-progress-bar { background: var(--blue); }
   .stats { grid-template-columns: 1fr 1fr; gap: 14px; }
   .builds, .builds tbody { display: block; }
   .builds thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .builds tbody tr { display: grid; grid-template-columns: repeat(4, auto) 1fr auto; align-items: center; gap: 10px 16px; padding: 16px 20px; }
+  .builds tbody tr { display: grid; grid-template-columns: auto repeat(4, auto) 1fr auto; align-items: center; gap: 10px 16px; padding: 16px 20px; }
   .builds tr + tr { border-top: 1px solid var(--line); }
   .builds tbody td, .builds tbody td:first-child, .builds tbody td:last-child { padding: 0; border: 0; }
-  .app-cell { grid-column: 1 / 6; grid-row: 1; width: auto; max-width: none; }
-  .copy { grid-column: 6; grid-row: 1; width: auto; }
+  .builds .pick { grid-column: 1; grid-row: 1; width: auto; }
+  .app-cell { grid-column: 2 / 7; grid-row: 1; width: auto; max-width: none; }
+  .app-cell + td { grid-column: 2; }
+  .copy { grid-column: 7; grid-row: 1; width: auto; }
   .version span { display: none; }
-  .count { grid-column: 5 / -1; }
+  .count { grid-column: 6 / -1; }
   .left.none { display: none; }
   .left::before { content: 'Expires in: '; color: var(--body); }
   .count::before { content: 'Downloads: '; color: var(--body); }
@@ -379,8 +393,11 @@ progress::-moz-progress-bar { background: var(--blue); }
   .stats dd { font-size: 26px; }
   .stats dd span, .stats dt { font-size: 13px; }
   .builds tbody tr { display: flex; flex-wrap: wrap; gap: 10px 12px; padding: 16px; }
-  .app-cell { flex: 1 1 calc(100% - 120px); }
-  .copy { order: 1; }
+  .bulk { padding: 10px 16px; gap: 12px; white-space: nowrap; }
+  .bulk button span { display: none; }
+  .app-cell { flex: 1 1 calc(100% - 60px); }
+  .copy { display: flex; flex: 1 1 100%; order: 3; }
+  .copy [data-copy] { flex: 1; }
   .app-cell ~ td:not(.copy) { order: 2; }
   .left { flex: 0 0 auto; }
 }

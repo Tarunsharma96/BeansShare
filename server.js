@@ -101,7 +101,14 @@ app.get('/builds/:id', (req, res) => res.redirect(`/admin/${encodeURIComponent(r
 app.get('/admin', async (req, res) => {
   if (!auth.isAdmin(req)) return res.send(views.loginPage());
   const list = await builds.listBuilds();
-  res.send(views.dashboardPage(list, { maxBytes: config.maxUploadBytes, keepDays: config.keepDays, base: baseUrl(req) }));
+  res.send(views.dashboardPage(list, { maxBytes: config.maxUploadBytes, keepDays: config.keepDays, base: baseUrl(req), deleted: Number(req.query.deleted) || 0 }));
+});
+
+// `only` comes from a row's own button, which ignores the ticked boxes.
+app.post('/admin/delete', requireAdmin, form, async (req, res) => {
+  const { only, id } = req.body ?? {};
+  const count = await builds.deleteBuilds([only ?? id ?? []].flat());
+  res.redirect(`/admin?deleted=${count}`);
 });
 
 // ---- Uploading, open to everyone ----
@@ -191,7 +198,7 @@ app.post('/admin/:id', requireAdmin, loadBuild, form, async (req, res) => {
 
 app.post('/admin/:id/delete', requireAdmin, loadBuild, async (req, res) => {
   await builds.deleteBuild(req.build.id);
-  res.redirect('/admin');
+  res.redirect('/admin?deleted=1');
 });
 
 // ---- Shared links ----

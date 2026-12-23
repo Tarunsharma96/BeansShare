@@ -347,6 +347,22 @@ test('the dashboard shows status and counts only visitors’ page views', async 
   await admin(`/admin/${id}/delete`, { method: 'POST' });
 });
 
+test('the admin can delete one build or several at once', async () => {
+  const add = async () => (await (await upload('app.apk')).json()).id;
+  const [a, b, c, d] = [await add(), await add(), await add(), await add()];
+  const remove = (fields, send = admin) => send('/admin/delete', { method: 'POST', body: new URLSearchParams(fields) });
+  const exists = async (id) => (await admin(`/admin/${id}`)).status === 200;
+  assert.equal((await remove([['id', a]], call)).headers.get('location'), '/admin');
+  assert.ok(await exists(a), 'visitors can’t delete');
+  assert.equal((await remove([['id', b], ['only', a]])).headers.get('location'), '/admin?deleted=1');
+  assert.deepEqual(await Promise.all([a, b].map(exists)), [false, true], 'a row’s button leaves ticked rows alone');
+  assert.equal((await remove([['id', b], ['id', c], ['id', b], ['id', '../secret'], ['id', a]])).headers.get('location'), '/admin?deleted=2');
+  assert.deepEqual(await Promise.all([b, c, d].map(exists)), [false, false, true]);
+  assert.equal((await remove([])).headers.get('location'), '/admin?deleted=0');
+  assert.match(await (await admin('/admin?deleted=2')).text(), /2 builds deleted/);
+  await remove([['only', d]]);
+});
+
 test('testers can send feedback that only the admin sees', async () => {
   const { id } = await (await upload('app.apk', undefined, undefined, { password: 'maps' })).json();
   const send = (fields, headers) => call(`/b/${id}/feedback`, { ...post(fields), headers });

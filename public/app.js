@@ -65,11 +65,36 @@ document.addEventListener('reset', (event) => {
   for (const button of event.target.querySelectorAll('[data-reveal]')) reveal(button, false);
 });
 
-for (const form of document.querySelectorAll('[data-confirm]')) {
-  form.addEventListener('submit', (event) => {
-    if (!confirm(form.dataset.confirm)) event.preventDefault();
-  });
+// The question is on the button if there are several, or else on the form.
+document.addEventListener('submit', (event) => {
+  const question = event.submitter?.dataset.confirm ?? event.target.dataset.confirm;
+  if (question && !confirm(question)) event.preventDefault();
+});
+
+/** Matches the bar above the build list to the ticked rows. */
+function updatePicked() {
+  const all = document.querySelector('#pick-all');
+  if (!all) return;
+  const boxes = [...document.querySelectorAll('.builds tr:not([hidden]) [name=id]')];
+  const picked = boxes.filter((box) => box.checked);
+  all.checked = boxes.length > 0 && picked.length === boxes.length;
+  all.indeterminate = picked.length > 0 && !all.checked;
+  document.querySelector('#picked').textContent = picked.length ? `${picked.length} selected` : '';
+  const button = document.querySelector('#delete-picked');
+  button.disabled = !picked.length;
+  const names = picked.slice(0, 5).map((box) => `• ${box.dataset.name}`);
+  if (picked.length > 5) names.push(`and ${picked.length - 5} more`);
+  button.dataset.confirm = `Delete ${picked.length === 1 ? 'this build' : `these ${picked.length} builds`}? The files and their links are removed for good.\n\n${names.join('\n')}`;
 }
+document.addEventListener('change', (event) => {
+  if (event.target.id === 'pick-all') {
+    for (const box of document.querySelectorAll('.builds tr:not([hidden]) [name=id]')) box.checked = event.target.checked;
+  }
+  if (event.target.closest('#builds-form')) updatePicked();
+});
+
+// Say it once, not again after a reload.
+if (document.querySelector('#deleted')) history.replaceState(null, '', location.pathname);
 
 document.addEventListener('input', (event) => {
   if (event.target.id !== 'search') return;
@@ -78,7 +103,9 @@ document.addEventListener('input', (event) => {
   for (const row of document.querySelectorAll('.builds tbody tr')) {
     row.hidden = !row.textContent.toLowerCase().includes(query);
     if (!row.hidden) shown++;
+    else row.querySelector('[name=id]').checked = false; // never delete what can't be seen
   }
-  document.querySelector('.builds').hidden = shown === 0;
+  updatePicked();
+  document.querySelector('#builds-form').hidden = shown === 0;
   document.querySelector('#no-match').hidden = shown > 0;
 });
