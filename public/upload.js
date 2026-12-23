@@ -106,7 +106,8 @@ if (box) {
   };
 
   const upload = async () => {
-    const settings = Object.fromEntries(new FormData(form));
+    const fields = new FormData(form);
+    const settings = { ...Object.fromEntries(fields), teams: fields.getAll('teams') };
     const abort = new AbortController();
     running = abort;
     progress(0);
@@ -119,12 +120,17 @@ if (box) {
       abort.signal.throwIfAborted();
       progress(100);
       $('[data-action=cancel]').hidden = true; // too late to cancel
-      const { url, link } = await api('POST', `/api/uploads/${id}/finish`, settings);
+      const { url, link, emailed } = await api('POST', `/api/uploads/${id}/finish`, settings);
       $('.qr').src = `/b/${id}/qr.svg`;
       $('#upload-link').value = link;
       $('[data-copy]').dataset.copy = link;
       $('[data-manage]').href = url;
       $('.password-note').hidden = !settings.password;
+      const note = $('.emailed'); // only the admin has it
+      if (note) {
+        note.hidden = emailed === undefined;
+        note.textContent = emailed ? `Emailed to ${emailed} ${emailed === 1 ? 'person' : 'people'}.` : 'The email couldn’t be sent, so share the link yourself. Send a test from the Teams page to find out why.';
+      }
       form.reset();
       show('done');
       refreshList().catch(() => {});

@@ -423,6 +423,33 @@ progress::-moz-progress-bar { background: var(--blue); }
   .left { flex: 0 0 auto; }
 }
 
+/* Teams */
+.teams { max-width: 760px; }
+.teams > .intro { margin: 8px 0 0; }
+.teams > .success { margin: 20px 0 0; }
+.teams .settings { margin-top: 24px; }
+.teams .settings button { margin: 0; }
+.teams .settings > button { margin-top: 16px; }
+.teams .settings p, .teams .settings ul { font-size: 15px; margin-top: 10px; }
+.teams code { font: 500 14px ui-monospace, monospace; color: var(--heading); }
+.teams .row { flex-wrap: nowrap; }
+.teams .row input { flex: 1; min-width: 0; }
+.teams .hint { max-width: none; margin: 10px 0 0; font-size: 14px; }
+.teams > .hint { margin-top: 20px; }
+.teams .between { flex-wrap: wrap; }
+.teams h2 { min-width: 0; overflow-wrap: anywhere; }
+.choose-teams { margin: 20px 0 0; padding: 0; border: 0; }
+.choose-teams legend { margin-bottom: 8px; padding: 0; font-size: 14px; font-weight: 500; color: var(--heading); }
+.choose-teams .check { display: inline-flex; min-height: 40px; margin: 0 8px 8px 0; padding: 0 14px; border: 1px solid var(--line); border-radius: 99px; cursor: pointer; }
+.choose-teams .check:has(:checked) { background: #eff6ff; border-color: var(--blue); }
+.choose-teams span { color: var(--body); }
+.teams .addresses { list-style: none; margin: 20px 0 0; padding: 0; border: 1px solid var(--line); border-radius: 12px; }
+.addresses li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 10px 10px 16px; color: var(--heading); }
+.addresses li + li { border-top: 1px solid var(--line); }
+.addresses span { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.addresses form { display: flex; flex: none; gap: 8px; }
+.addresses .remove { width: 40px; padding: 0; }
+
 /* Text pages */
 .prose { max-width: 720px; padding-block: clamp(48px, 8vw, 88px); }
 .prose .lead { margin-top: 14px; }

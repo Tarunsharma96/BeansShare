@@ -88,6 +88,10 @@ With your own domain, also set `PUBLIC_URL` to it and add it to `AllowedOrigins`
 
 Uploads stop at 9 GB in total (`MAX_STORAGE_GB`) to stay inside R2's free 10 GB. Changing `R2_SECRET_ACCESS_KEY` signs everyone out.
 
+## Emailing links
+
+At `/admin/teams`, the admin creates teams of email addresses, then chooses which teams get each new link. BeansShare sends from an email account you choose. With Gmail or Google Workspace, turn on 2-Step Verification, create an app password at https://myaccount.google.com/apppasswords, and set `SMTP_USER` (the full address) and `SMTP_PASSWORD` in `.env` or in Vercel. Other providers also need `SMTP_HOST`, `SMTP_PORT` (465 or 587) and `MAIL_FROM`.
+
 ## Installing on iPhone
 
 Apple allows installs from a link only when:

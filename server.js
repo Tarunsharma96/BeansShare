@@ -8,10 +8,12 @@ import * as auth from './lib/auth.js';
 import * as builds from './lib/builds.js';
 import { config, lanAddress } from './lib/config.js';
 import { BuildError } from './lib/parse.js';
+import * as emails from './lib/emails.js';
 import { homePage } from './lib/home.js';
 import { installPage } from './lib/install.js';
 import { INFO_PAGES, infoPage } from './lib/info.js';
 import { MAX_PASSWORD } from './lib/link-fields.js';
+import { teamsPage } from './lib/teams-page.js';
 import * as views from './lib/views.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -68,7 +70,11 @@ const siteOptions = (req) => ({
   r2: Boolean(config.r2),
 });
 
-app.get('/', (req, res) => res.send(homePage(siteOptions(req))));
+/** The teams to offer when uploading. Only the admin can choose, once there is an account to send from. */
+const teamChoices = async (req) =>
+  config.mail && auth.isAdmin(req) ? (await emails.readTeams()).teams.filter((team) => team.addresses.length) : [];
+
+app.get('/', async (req, res) => res.send(homePage({ ...siteOptions(req), teams: await teamChoices(req) })));
 for (const name of INFO_PAGES) app.get(`/${name}`, (req, res) => res.send(infoPage(name, siteOptions(req))));
 
 const qrCode = (url) => QRCode.toString(url, { type: 'svg', margin: 2 });
@@ -100,8 +106,8 @@ app.get('/builds/:id', (req, res) => res.redirect(`/admin/${encodeURIComponent(r
 
 app.get('/admin', async (req, res) => {
   if (!auth.isAdmin(req)) return res.send(views.loginPage());
-  const [list, pending] = await Promise.all([builds.listBuilds(), builds.pendingBytes()]);
-  res.send(views.dashboardPage(list, { maxBytes: config.maxUploadBytes, keepDays: config.keepDays, base: baseUrl(req), deleted: Number(req.query.deleted) || 0, pending, maxStorage: config.maxStorageBytes, bucket: config.r2 && config.r2.bucket }));
+  const [list, pending, teams] = await Promise.all([builds.listBuilds(), builds.pendingBytes(), teamChoices(req)]);
+  res.send(views.dashboardPage(list, { teams, maxBytes: config.maxUploadBytes, keepDays: config.keepDays, base: baseUrl(req), deleted: Number(req.query.deleted) || 0, pending, maxStorage: config.maxStorageBytes, bucket: config.r2 && config.r2.bucket }));
 });
 
 // `only` comes from a row's own button, which ignores the ticked boxes.
@@ -109,6 +115,59 @@ app.post('/admin/delete', requireAdmin, form, async (req, res) => {
   const { only, id } = req.body ?? {};
   const count = await builds.deleteBuilds([only ?? id ?? []].flat());
   res.redirect(`/admin?deleted=${count}`);
+});
+
+const sendTeamsPage = async (res, extra) => res.send(teamsPage(await emails.readTeams(), { mail: config.mail, hosted: config.hosted, ...extra }));
+
+app.get('/admin/teams', requireAdmin, (req, res) => sendTeamsPage(res, { done: req.query.done }));
+
+app.post('/admin/teams', requireAdmin, form, async (req, res) => {
+  try {
+    const id = await emails.createTeam(req.body?.name);
+    res.redirect(`/admin/teams?done=created#${id}`);
+  } catch (err) {
+    if (!(err instanceof BuildError)) throw err;
+    await sendTeamsPage(res.status(422), { error: err.message, typed: req.body?.name });
+  }
+});
+
+app.post('/admin/teams/visitors', requireAdmin, form, async (req, res) => {
+  await emails.setVisitors(Boolean(req.body?.visitors));
+  res.redirect('/admin/teams?done=visitors');
+});
+
+app.post('/admin/teams/:team', requireAdmin, form, async (req, res) => {
+  const { team } = req.params;
+  const typed = req.body?.emails;
+  try {
+    await emails.addAddresses(team, typed);
+  } catch (err) {
+    if (!(err instanceof BuildError)) throw err;
+    return sendTeamsPage(res.status(422), { error: err.message, typed, at: team });
+  }
+  res.redirect(`/admin/teams?done=added#${encodeURIComponent(team)}`);
+});
+
+app.post('/admin/teams/:team/delete', requireAdmin, async (req, res) => {
+  await emails.deleteTeam(req.params.team);
+  res.redirect('/admin/teams?done=deleted');
+});
+
+app.post('/admin/teams/:team/change', requireAdmin, form, async (req, res) => {
+  const { team } = req.params;
+  const { address, action } = req.body ?? {};
+  if (action === 'remove') {
+    await emails.removeAddress(team, address);
+    return res.redirect('/admin/teams?done=removed');
+  }
+  const { teams } = await emails.readTeams();
+  if (!config.mail || !emails.recipients(teams, [team]).includes(address)) return res.redirect('/admin/teams');
+  try {
+    await emails.send([address], emails.testMessage);
+  } catch (err) {
+    return sendTeamsPage(res.status(502), { error: emails.sendProblem(err), at: team });
+  }
+  res.redirect('/admin/teams?done=tested');
 });
 
 // ---- Uploading, open to everyone ----
@@ -135,6 +194,21 @@ function linkSettings(body, build) {
   return { notes: String(notes ?? '').trim().slice(0, 5000), password_hash: passwordHash, expires_at: expiresAt };
 }
 
+/** Sends a new link to the chosen teams. Returns how many people got it, or undefined if nobody should. */
+async function emailLink(build, link, { admin, chosen }) {
+  if (!config.mail) return undefined;
+  try {
+    const { teams, visitors } = await emails.readTeams();
+    if (!admin && !visitors) return undefined;
+    const addresses = emails.recipients(teams, admin && Array.isArray(chosen) ? chosen : null);
+    if (!addresses.length) return undefined;
+    return await emails.send(addresses, emails.linkMessage(build, link));
+  } catch (err) {
+    console.error('Link not emailed:', err.code ?? err.message);
+    return 0; // the link itself still works
+  }
+}
+
 // The settings arrive with the last step, so a password protects the link from its first moment.
 app.post('/api/uploads/:id/finish', express.json({ limit: '50kb' }), async (req, res) => {
   const { id } = req.params;
@@ -147,7 +221,8 @@ app.post('/api/uploads/:id/finish', express.json({ limit: '50kb' }), async (req,
     throw err;
   }
   if (build.password_hash && !admin) auth.unlock(req, res, build); // they just chose the password
-  res.status(201).json({ id, url: admin ? `/admin/${id}` : `/b/${id}`, link: `${baseUrl(req)}/b/${id}` });
+  const emailed = await emailLink(build, `${baseUrl(req)}/b/${id}`, { admin, chosen: req.body?.teams });
+  res.status(201).json({ ...(admin && { emailed }), id, url: admin ? `/admin/${id}` : `/b/${id}`, link: `${baseUrl(req)}/b/${id}` });
 });
 
 app.delete('/api/uploads/:id', async (req, res) => {

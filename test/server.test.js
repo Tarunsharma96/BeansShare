@@ -12,6 +12,7 @@ import { drawIcon } from '../lib/drawable.js';
 import { parseBuild } from '../lib/parse.js';
 import { createDiskStore } from '../lib/store-disk.js';
 import { createR2Store } from '../lib/store-r2.js';
+import { startMailServer } from './mail-server.js';
 
 // Runs on local storage. To run against S3-compatible storage instead, set the
 // R2_* settings to an empty test bucket: R2_ACCOUNT_ID, R2_BUCKET and both keys.
@@ -28,6 +29,7 @@ const base = `http://localhost:${port}`;
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shareapk-'));
 const store = r2 ? createR2Store(r2) : createDiskStore(dataDir);
 let server;
+let mail;
 let cookie;
 
 const call = (url, options = {}) => fetch(base + url, { redirect: 'manual', ...options });
@@ -55,9 +57,12 @@ const leftovers = async () => (await Promise.all(['meta/', 'pending/', 'files/',
 const cookieOf = (res) => res.headers.get('set-cookie').split(';')[0];
 
 before(async () => {
+  mail = await startMailServer();
   server = spawn(process.execPath, ['server.js'], {
     cwd: path.join(import.meta.dirname, '..'),
-    env: { ...process.env, PORT: port, DATA_DIR: dataDir, ADMIN_PASSWORD: 'test-only', CRON_SECRET: 'test-cron', PUBLIC_URL: 'https://builds.example.com', MAX_UPLOAD_MB: '25', MAX_STORAGE_GB: '0.04' },
+    env: { ...process.env, PORT: port, DATA_DIR: dataDir, ADMIN_PASSWORD: 'test-only', CRON_SECRET: 'test-cron', PUBLIC_URL: 'https://builds.example.com', MAX_UPLOAD_MB: '25', MAX_STORAGE_GB: '0.04',
+      // Always the pretend server, whatever account .env has.
+      SMTP_HOST: '127.0.0.1', SMTP_PORT: mail.port, SMTP_USER: 'builds@example.com', SMTP_PASSWORD: 'mail-test', MAIL_FROM: 'builds@example.com' },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   await new Promise((resolve, reject) => {
@@ -71,6 +76,7 @@ before(async () => {
 
 after(() => {
   server.kill();
+  mail.close();
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
@@ -363,6 +369,82 @@ test('the admin can delete one build or several at once', async () => {
   assert.equal((await remove([])).headers.get('location'), '/admin?deleted=0');
   assert.match(await (await admin('/admin?deleted=2')).text(), /2 builds deleted/);
   await remove([['only', d]]);
+});
+
+test('new links are emailed to the teams the admin chooses', async () => {
+  const change = (path, fields, send = admin) => send(`/admin/teams${path}`, post(fields));
+  const finish = async (res) => (await res).json();
+  const ids = [];
+  const share = async (settings, send) => {
+    const result = await finish(upload('app.apk', undefined, undefined, settings, send));
+    ids.push(result.id);
+    return result;
+  };
+  const sentTo = () => mail.messages.splice(0).map((m) => m.to.join()).sort();
+  const plain = (message) => message.text.replace(/=\r\n/g, '').replace(/=([0-9A-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+  const create = async (name) => (await change('', { name })).headers.get('location').split('#')[1];
+
+  // Only the admin can see or change teams.
+  assert.equal((await call('/admin/teams')).headers.get('location'), '/admin');
+  assert.equal((await change('', { name: 'Strangers' }, call)).headers.get('location'), '/admin');
+  assert.equal((await share({})).emailed, undefined, 'there are no teams yet');
+  const qa = await create(' QA  <team> ');
+  const dev = await create('Developers');
+  assert.equal((await change(`/${qa}`, { emails: 'x@example.com' }, call)).headers.get('location'), '/admin');
+  assert.equal((await change('', { name: 'qa <TEAM>' })).status, 422, 'names are unique');
+  assert.equal((await change('', { name: ' ' })).status, 422);
+  assert.doesNotMatch(await (await admin('/admin')).text(), /name="teams"/, 'empty teams aren’t offered');
+
+  const wrong = await change(`/${qa}`, { emails: 'ann@example.com, nope' });
+  assert.equal(wrong.status, 422);
+  assert.match(await wrong.text(), /value="ann@example\.com, nope"[\s\S]*“nope” isn’t a complete/);
+  await change(`/${qa}`, { emails: 'Ann@example.com, bob@example.com ann@example.com' });
+  await change(`/${dev}`, { emails: 'ann@example.com;cat@example.com' });
+  assert.match(await (await admin('/admin')).text(), /name="teams" value="[\w-]{11}" checked> QA &lt;team&gt; <span>2</);
+  assert.doesNotMatch(await (await call('/')).text(), /name="teams"|Developers/, 'visitors don’t see teams');
+
+  // The chosen teams get it; people in two teams get it once.
+  const sent = await share({ teams: [qa], password: 'maps1', notes: 'Try <b>maps</b>' });
+  assert.equal(sent.emailed, 2);
+  for (const message of mail.messages) {
+    assert.match(message.text, /^Subject: Trail & Log 2\.4\.1 \(241\) is ready to install/m);
+    const body = plain(message);
+    assert.ok(body.includes(`https://builds.example.com/b/${sent.id}`));
+    assert.ok(body.includes('This build is locked') && !body.includes('maps1'), 'the password isn’t sent');
+    assert.ok(body.includes('Try &lt;b&gt;maps&lt;/b&gt;'));
+  }
+  assert.deepEqual(sentTo(), ['ann@example.com', 'bob@example.com']);
+  assert.equal((await share({ teams: [qa, dev] })).emailed, 3);
+  assert.deepEqual(sentTo(), ['ann@example.com', 'bob@example.com', 'cat@example.com']);
+  assert.equal((await share({ teams: [] })).emailed, undefined);
+  assert.deepEqual(sentTo(), []);
+
+  // Visitors can't choose teams, and their links are sent only if the admin turns that on.
+  await share({ teams: [qa] }, call);
+  assert.deepEqual(sentTo(), []);
+  await change('/visitors', { visitors: '1' });
+  assert.ok(!('emailed' in (await share({ teams: [] }, call))));
+  assert.equal(sentTo().length, 3);
+  await change('/visitors', {});
+
+  // One bad address doesn't stop the others, and no failure stops the link.
+  await change(`/${qa}/change`, { action: 'remove', address: 'bob@example.com' });
+  await change(`/${qa}`, { emails: 'refused@example.com' });
+  assert.equal((await share({ teams: [qa] })).emailed, 1);
+  await change(`/${qa}/change`, { action: 'remove', address: 'ann@example.com' });
+  assert.equal((await share({ teams: [qa] })).emailed, 0);
+  assert.match(await (await change(`/${qa}/change`, { action: 'test', address: 'refused@example.com' })).text(), /refused the sender or this address/);
+  sentTo();
+  await change(`/${qa}/change`, { action: 'test', address: 'cat@example.com' });
+  assert.deepEqual(sentTo(), [], 'tests go only to people in the team');
+  await change(`/${dev}/change`, { action: 'test', address: 'cat@example.com' });
+  assert.deepEqual(sentTo(), ['cat@example.com']);
+
+  await change(`/${dev}/delete`, {});
+  assert.doesNotMatch(await (await admin('/admin/teams')).text(), /Developers|cat@/);
+  await change(`/${qa}/delete`, {});
+  assert.equal(ids.filter(Boolean).length, ids.length);
+  for (const id of ids) await admin(`/admin/${id}/delete`, { method: 'POST' });
 });
 
 test('testers can send feedback that only the admin sees', async () => {
