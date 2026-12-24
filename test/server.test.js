@@ -227,6 +227,20 @@ test('visitors see the public pages but no builds', async () => {
   await admin(`/admin/${id}/delete`, { method: 'POST' });
 });
 
+test('every page can be light or dark', async () => {
+  const pages = { '/': call, '/docs': call, '/b/missing': call, '/admin': call, '/admin/teams': admin };
+  for (const [path, send] of Object.entries(pages)) {
+    const text = await (await send(path)).text();
+    assert.match(text, /<script src="\/theme\.js"><\/script>\n<link rel="stylesheet"/, `${path} picks its theme before it is drawn`);
+    assert.match(text, /<button class="theme"/, path);
+  }
+  const css = await (await call('/style.css')).text();
+  const names = (block) => [...block.matchAll(/--([\w-]+):/g)].map((m) => m[1]);
+  const [light, dark] = [css.match(/:root \{[^}]*\}/)[0], css.match(/\[data-theme=dark\] \{[^}]*\}/)[0]].map(names);
+  assert.deepEqual(light.filter((name) => !dark.includes(name)), ['blue', 'blue-dark', 'indigo'], 'only colours behind white text stay the same');
+  for (const file of ['/theme.js', '/chevron-dark.svg']) assert.equal((await call(file)).status, 200, file);
+});
+
 test('blocks form posts from other websites', async () => {
   const res = await admin('/logout', { method: 'POST', headers: { 'sec-fetch-site': 'cross-site' } });
   assert.equal(res.status, 403);

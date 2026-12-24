@@ -8,6 +8,7 @@ Upload an Android APK or iOS IPA, get a link and QR code, and let testers instal
 - Optional password, expiry date and release notes for each link
 - Version history for each app, with a permanent link and QR code that always open the newest version
 - Download counts, search and delete
+- Light and dark themes, following the device unless a visitor switches
 - Files up to 500 MB, deleted automatically 14 days after upload (`MAX_UPLOAD_MB` and `KEEP_DAYS`)
 
 ## Run it
