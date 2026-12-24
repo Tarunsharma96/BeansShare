@@ -355,6 +355,113 @@ test('the dashboard shows status and counts only visitors’ page views', async 
   await admin(`/admin/${id}/delete`, { method: 'POST' });
 });
 
+test('the admin can label builds, and only the admin sees the label', async () => {
+  const share = async (settings, send) => (await (await upload('app.apk', undefined, undefined, settings, send)).json()).id;
+  const dashboard = async () => (await admin('/admin')).text();
+  const shown = async () => [...(await dashboard()).split('<tbody>')[1].matchAll(/class="kind (bug|feature|improvement)"/g)].map((m) => m[1]);
+  assert.match(await dashboard(), /name="type" value="bug"/);
+  assert.doesNotMatch(await (await call('/')).text(), /name="type"/, 'visitors can’t choose');
+
+  const id = await share({ type: 'bug' });
+  assert.match(await dashboard(), /Trail &amp; Log<\/a><span class="bundle">com\.example\.traillog<\/span><div class="labels"><span class="kind bug">/);
+  assert.doesNotMatch(await (await call(`/b/${id}`)).text(), /class="kind/, 'testers don’t see it');
+  assert.match(await (await admin(`/admin/${id}`)).text(), /value="bug" checked/);
+  await admin(`/admin/${id}`, post({ type: 'improvement', expires: 'keep' }));
+  assert.deepEqual(await shown(), ['improvement']);
+  await admin(`/admin/${id}`, post({ type: '', expires: 'keep' }));
+  assert.deepEqual(await shown(), []);
+
+  // A client's name is kept only while the switch is on.
+  const clients = async () => [...(await dashboard()).matchAll(/title="Client: ([^"]*)"/g)].map((m) => m[1]);
+  await admin(`/admin/${id}`, post({ type: 'bug', for_client: '1', client: '  Acme  <Inc> ', expires: 'keep' }));
+  assert.deepEqual(await clients(), ['Acme &lt;Inc&gt;']);
+  assert.deepEqual(await shown(), ['bug']);
+  assert.doesNotMatch(await (await call(`/b/${id}`)).text(), /Acme/, 'testers don’t see it');
+  assert.match(await (await admin(`/admin/${id}`)).text(), /name="client"[^>]*value="Acme &lt;Inc&gt;"/);
+  await admin(`/admin/${id}`, post({ client: 'Acme', expires: 'keep' }));
+  assert.deepEqual(await clients(), []);
+  await admin(`/admin/${id}`, post({ for_client: '1', client: ' ', expires: 'keep' }));
+  assert.deepEqual(await clients(), []);
+  const forClient = await share({ for_client: '1', client: 'Beta Ltd' });
+  assert.deepEqual(await clients(), ['Beta Ltd']);
+
+  const others = [forClient, await share({ for_client: '1', client: 'Visitor Co' }, call), await share({ type: 'constructor' }), await share({ type: ['bug'] }), await share({ type: 'feature' }, call)];
+  assert.equal((await admin('/admin')).status, 200);
+  assert.ok(!(await shown()).includes('feature'), 'a visitor’s label is ignored');
+  assert.deepEqual(await clients(), ['Beta Ltd']);
+  for (const each of [id, ...others]) await admin(`/admin/${each}/delete`, { method: 'POST' });
+});
+
+test('an app’s permanent link opens the newest build the admin uploaded', async () => {
+  const share = async (settings, send, file = 'app.apk') => (await (await upload(file, undefined, undefined, settings, send)).json()).id;
+  const text = async (url, send = admin) => (await send(url)).text();
+  const older = await share({ expires: '' });
+  const [, app] = (await text('/admin')).match(/href="\/admin\/apps\/([\w-]{11})">.*? 1 version</);
+  const opens = async () => (await call(`/a/${app}`)).headers.get('location');
+  assert.equal(await opens(), `/b/${older}`);
+  assert.equal((await call(`/a/${app}`)).headers.get('cache-control'), 'no-store');
+
+  const newer = await share({ password: 'maps' });
+  assert.equal(await opens(), `/b/${newer}`);
+  assert.equal((await call(await opens())).status, 401, 'its password still applies');
+  const planted = await share({}, call);
+  assert.equal(await opens(), `/b/${newer}`, 'a visitor can’t replace the app');
+  const ios = await share({}, admin, 'app.ipa');
+  assert.equal(await opens(), `/b/${newer}`, 'iOS builds have their own link');
+
+  const page = await text(`/admin/apps/${app}`);
+  assert.ok(page.includes(`value="https://builds.example.com/a/${app}"`));
+  assert.deepEqual([...page.matchAll(/name="id" value="([^"]+)"/g)].map((m) => m[1]), [planted, newer, older]);
+  assert.equal(page.match(/>Latest<\/b>/g).length, 1);
+  assert.match(page, />Visitor<\/b>/);
+  assert.match(await text('/admin'), / 3 versions</);
+  assert.match(await text(`/admin/${newer}`), new RegExp(`/admin/apps/${app}"`));
+  assert.equal((await call(`/admin/apps/${app}`)).headers.get('location'), '/admin', 'visitors can’t see the history');
+  for (const id of [older, newer]) assert.ok(!(await text(`/b/${id}`)).includes(app), 'one build’s page doesn’t give the app’s link away');
+  assert.match(await text(`/a/${app}/qr.svg`, call), /<svg/);
+
+  await admin(`/admin/${newer}`, post({ expires: '0.00000001' }));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(await opens(), `/b/${older}`, 'expired builds are skipped');
+  const removed = await admin('/admin/delete', post({ app, only: older }));
+  assert.equal(removed.headers.get('location'), `/admin/apps/${app}?deleted=1`);
+  for (const id of [newer, planted, ios]) await admin(`/admin/${id}/delete`, { method: 'POST' });
+  const empty = await call(`/a/${app}`);
+  assert.equal(empty.status, 404);
+  assert.match(await empty.text(), /No version available/);
+  assert.match(await text(`/admin/apps/${app}`), /No versions right now/);
+  const again = await share({});
+  assert.equal(await opens(), `/b/${again}`, 'the same link works again after the next upload');
+  await admin(`/admin/${again}/delete`, { method: 'POST' });
+  for (const wrong of ['/a/aaaaaaaaaaa', '/a/aaaaaaaaaaa/qr.svg', '/a/..%2Fsecret', '/admin/apps/aaaaaaaaaaa']) assert.equal((await admin(wrong)).status, 404, wrong);
+});
+
+test('repeat uploads of the same version are numbered', async () => {
+  const share = async (name = 'app.apk') => (await (await upload(name)).json()).id;
+  const shown = async () => Object.fromEntries([...(await (await admin('/admin')).text()).matchAll(/value="([\w-]{11})" data-name="[^"]*?(?:, (Upload \d+))?"/g)].map((m) => [m[1], m[2]]));
+  for (const id of Object.keys(await shown())) await admin(`/admin/${id}/delete`, { method: 'POST' }); // left by earlier tests
+  const first = await share();
+  const other = await share('app.ipa');
+  assert.deepEqual(await shown(), { [first]: undefined, [other]: undefined }, 'one upload of each needs no number');
+  const second = await share();
+  const third = await share();
+  assert.deepEqual(await shown(), { [first]: 'Upload 1', [other]: undefined, [second]: 'Upload 2', [third]: 'Upload 3' });
+  assert.match(await (await admin('/admin')).text(), /2\.4\.1 \(241\) <b class="place upload"[^>]*>Upload 3<\/b>/);
+
+  // Numbers don't move when another upload is deleted.
+  await admin(`/admin/${second}/delete`, { method: 'POST' });
+  const fourth = await share();
+  assert.deepEqual(await shown(), { [first]: 'Upload 1', [other]: undefined, [third]: 'Upload 3', [fourth]: 'Upload 4' });
+
+  // Builds saved before there were numbers are counted by age.
+  for (const id of [first, third, fourth]) {
+    const { upload_number: _, ...old } = JSON.parse((await store.get(`meta/${id}.json`)).body);
+    await store.put(`meta/${id}.json`, Buffer.from(JSON.stringify(old)));
+  }
+  assert.deepEqual(await shown(), { [first]: 'Upload 1', [other]: undefined, [third]: 'Upload 2', [fourth]: 'Upload 3' });
+  for (const id of [first, other, third, fourth]) await admin(`/admin/${id}/delete`, { method: 'POST' });
+});
+
 test('the admin can delete one build or several at once', async () => {
   const add = async () => (await (await upload('app.apk')).json()).id;
   const [a, b, c, d] = [await add(), await add(), await add(), await add()];

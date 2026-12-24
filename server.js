@@ -7,6 +7,7 @@ import QRCode from 'qrcode';
 import * as auth from './lib/auth.js';
 import * as builds from './lib/builds.js';
 import { config, lanAddress } from './lib/config.js';
+import { readLabels } from './lib/labels.js';
 import { BuildError } from './lib/parse.js';
 import * as emails from './lib/emails.js';
 import { homePage } from './lib/home.js';
@@ -107,14 +108,26 @@ app.get('/builds/:id', (req, res) => res.redirect(`/admin/${encodeURIComponent(r
 app.get('/admin', async (req, res) => {
   if (!auth.isAdmin(req)) return res.send(views.loginPage());
   const [list, pending, teams] = await Promise.all([builds.listBuilds(), builds.pendingBytes(), teamChoices(req)]);
-  res.send(views.dashboardPage(list, { teams, maxBytes: config.maxUploadBytes, keepDays: config.keepDays, base: baseUrl(req), deleted: Number(req.query.deleted) || 0, pending, maxStorage: config.maxStorageBytes, bucket: config.r2 && config.r2.bucket }));
+  const apps = await builds.listApps(list);
+  const history = (build) => {
+    const app = builds.appOf(build, apps);
+    return app && { id: app.id, count: list.filter((other) => builds.appOf(other, apps) === app).length };
+  };
+  res.send(views.dashboardPage(list, { teams, history, maxBytes: config.maxUploadBytes, keepDays: config.keepDays, base: baseUrl(req), deleted: Number(req.query.deleted) || 0, pending, maxStorage: config.maxStorageBytes, bucket: config.r2 && config.r2.bucket }));
 });
 
 // `only` comes from a row's own button, which ignores the ticked boxes.
 app.post('/admin/delete', requireAdmin, form, async (req, res) => {
-  const { only, id } = req.body ?? {};
+  const { only, id, app } = req.body ?? {};
   const count = await builds.deleteBuilds([only ?? id ?? []].flat());
-  res.redirect(`/admin?deleted=${count}`);
+  res.redirect(`/admin${app ? `/apps/${encodeURIComponent(app)}` : ''}?deleted=${count}`);
+});
+
+app.get('/admin/apps/:id', requireAdmin, async (req, res) => {
+  const found = await builds.getApp(req.params.id);
+  if (!found) return res.status(404).send(views.messagePage('App not found', 'Check the address, or choose a build from the list.'));
+  const base = baseUrl(req);
+  res.send(views.appPage(found, { base, keepDays: config.keepDays, deleted: Number(req.query.deleted) || 0, needsHttps: found.platform === 'ios' && !base.startsWith('https://') }));
 });
 
 const sendTeamsPage = async (res, extra) => res.send(teamsPage(await emails.readTeams(), { mail: config.mail, hosted: config.hosted, ...extra }));
@@ -227,7 +240,7 @@ app.post('/api/uploads/:id/finish', express.json({ limit: '50kb' }), async (req,
   const admin = auth.isAdmin(req);
   let build;
   try {
-    build = await builds.finishUpload(id, linkSettings(req.body));
+    build = await builds.finishUpload(id, { ...linkSettings(req.body), ...(admin && readLabels(req.body)) });
   } catch (err) {
     if (!admin) auth.recordFailure(`upload|${auth.visitorId(req)}`);
     throw err;
@@ -269,6 +282,7 @@ app.get('/admin/:id', requireAdmin, loadBuild, async (req, res) => {
   const base = baseUrl(req);
   res.send(
     views.managePage(req.build, {
+      app: builds.appOf(req.build, await builds.listApps([req.build])),
       link: `${base}/b/${req.build.id}`,
       keepDays: config.keepDays,
       saved: 'saved' in req.query,
@@ -279,13 +293,29 @@ app.get('/admin/:id', requireAdmin, loadBuild, async (req, res) => {
 });
 
 app.post('/admin/:id', requireAdmin, loadBuild, form, async (req, res) => {
-  await builds.saveSettings(req.build.id, linkSettings(req.body, req.build));
+  await builds.saveSettings(req.build.id, { ...linkSettings(req.body, req.build), ...readLabels(req.body) });
   res.redirect(`/admin/${req.build.id}?saved`);
 });
 
 app.post('/admin/:id/delete', requireAdmin, loadBuild, async (req, res) => {
   await builds.deleteBuild(req.build.id);
   res.redirect('/admin?deleted=1');
+});
+
+// ---- An app's permanent link ----
+
+/** Sends testers to the newest build's own page, which asks for its password if it has one. */
+app.get('/a/:id', async (req, res) => {
+  res.set('Cache-Control', 'no-store'); // the answer changes with every upload
+  const found = await builds.getApp(req.params.id);
+  if (!found) return res.status(404).send(views.messagePage('App not found', 'Check the link and try again.'));
+  if (!found.latest) return res.status(404).send(views.messagePage('No version available', 'This link will work again when a new version is uploaded. Keep it for later.'));
+  res.redirect(`/b/${found.latest.id}`);
+});
+
+app.get('/a/:id/qr.svg', async (req, res, next) => {
+  if (!(await builds.getApp(req.params.id))) return next();
+  res.type('svg').send(await qrCode(`${baseUrl(req)}/a/${req.params.id}`));
 });
 
 // ---- Shared links ----

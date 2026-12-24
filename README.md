@@ -6,6 +6,7 @@ Upload an Android APK or iOS IPA, get a link and QR code, and let testers instal
 - Install page that adapts to Android, iPhone and desktop
 - Uploading without an account, up to 20 builds or 2 GB a day per visitor
 - Optional password, expiry date and release notes for each link
+- Version history for each app, with a permanent link and QR code that always open the newest version
 - Download counts, search and delete
 - Files up to 500 MB, deleted automatically 14 days after upload (`MAX_UPLOAD_MB` and `KEEP_DAYS`)
 
@@ -87,6 +88,15 @@ npm run check-r2
 With your own domain, also set `PUBLIC_URL` to it and add it to `AllowedOrigins`.
 
 Uploads stop at 9 GB in total (`MAX_STORAGE_GB`) to stay inside R2's free 10 GB. Changing `R2_SECRET_ACCESS_KEY` signs everyone out.
+
+## The latest version of an app
+
+Builds with the same platform and bundle ID (or package name) are grouped as one app. In the list at `/admin`, choose **versions** under an app's name to see all of them, and the link that always opens the newest.
+
+- The newest is the one uploaded last, whatever its version number. Expired builds are skipped.
+- Only builds the admin uploads count. Anyone can upload a file with the same bundle ID, so visitors' builds are shown in the history but never opened by the link.
+- The link stays the same when every build has expired or been deleted, and works again after the next upload.
+- A build's password still applies.
 
 ## Emailing links
 

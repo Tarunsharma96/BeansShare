@@ -34,7 +34,8 @@ if (install) {
 document.addEventListener('click', async (event) => {
   const button = event.target.closest('[data-copy]');
   if (!button) return;
-  button.dataset.idle ??= button.textContent;
+  const label = button.querySelector('span') ?? button; // keeps the icons, if it has them
+  button.dataset.idle ??= label.textContent;
   try {
     await navigator.clipboard.writeText(button.dataset.copy);
   } catch {
@@ -47,8 +48,12 @@ document.addEventListener('click', async (event) => {
     field.remove();
     button.focus();
   }
-  button.textContent = 'Copied';
-  setTimeout(() => (button.textContent = button.dataset.idle), 2000);
+  label.textContent = 'Copied';
+  button.classList.add('copied');
+  setTimeout(() => {
+    label.textContent = button.dataset.idle;
+    button.classList.remove('copied');
+  }, 2000);
 });
 
 /** Shows or hides what's typed in a password field. */
@@ -63,6 +68,21 @@ document.addEventListener('click', (event) => {
 });
 document.addEventListener('reset', (event) => {
   for (const button of event.target.querySelectorAll('[data-reveal]')) reveal(button, false);
+});
+
+// A switch shows the fields it needs. Hidden fields are disabled, so they aren't required or sent.
+function showFields(input) {
+  const fields = document.getElementById(input.dataset.shows);
+  fields.hidden = !input.checked;
+  for (const field of fields.querySelectorAll('input')) field.disabled = !input.checked;
+}
+document.addEventListener('change', (event) => {
+  if (!event.target.dataset.shows) return;
+  showFields(event.target);
+  if (event.target.checked) document.getElementById(event.target.dataset.shows).querySelector('input').focus();
+});
+document.addEventListener('reset', (event) => {
+  setTimeout(() => event.target.querySelectorAll('[data-shows]').forEach(showFields)); // once the form has its first values back
 });
 
 // Shows or hides the form a button controls, ready to type in.
