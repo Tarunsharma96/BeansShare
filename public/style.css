@@ -363,9 +363,12 @@ progress::-moz-progress-bar { background: var(--blue); }
 .sent { display: flex; align-items: center; gap: 14px; margin-top: 16px; padding: 14px 16px; background: var(--green-tint); border-radius: 14px; animation: rise 0.45s cubic-bezier(0.2, 1.3, 0.4, 1); }
 .sent strong { color: var(--heading); }
 .sent p { margin: 0; font-size: 14px; color: var(--green); overflow-wrap: anywhere; }
-.sent .lucide { flex: none; width: 42px; height: 42px; padding: 10px; color: #fff; background: linear-gradient(135deg, #16a34a, #0d9488); border-radius: 50%; stroke-width: 3; animation: ring 0.9s 0.25s ease-out; }
-.sent .lucide path { stroke-dasharray: 24; animation: draw 0.4s 0.25s ease-out backwards; }
+.sent .lucide { flex: none; width: 42px; height: 42px; padding: 10px; color: #fff; background: linear-gradient(135deg, #16a34a, #0d9488); border-radius: 50%; animation: ring 0.9s 0.25s ease-out; }
+/* Shrinks as it fades, so the button below slides up instead of jumping. */
+.sent.leaving { overflow: hidden; animation: leave 0.4s ease-in forwards; }
+.sent .lucide path:last-child { stroke-dasharray: 24; animation: draw 0.4s 0.25s ease-out backwards; }
 @keyframes rise { from { opacity: 0; transform: translateY(10px) scale(0.97); } }
+@keyframes leave { from { max-height: 160px; } to { max-height: 0; margin-top: 0; padding-block: 0; opacity: 0; } }
 @keyframes ring { from { box-shadow: 0 0 0 0 rgb(22 163 74 / 0.5); } to { box-shadow: 0 0 0 16px rgb(22 163 74 / 0); } }
 @keyframes draw { from { stroke-dashoffset: 24; } }
 .address-box { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px; background: var(--bg); border: 1px solid var(--field); border-radius: 12px; cursor: text; }

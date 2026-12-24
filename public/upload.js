@@ -142,10 +142,19 @@ if (box) {
     $('#email-error').hidden = !problem;
     $('#email-error span').textContent = problem;
   };
-  /** Shows the card for a sent link, or hides it if there's nothing to say. */
-  const showSent = (text) => {
-    $('.sent').hidden = !text;
-    $('.sent p').textContent = text;
+  /** Shows the card for a sent link, or hides it if there's nothing to say. It goes away by itself unless `stay` is set. */
+  let sentTimer;
+  const showSent = (text, stay) => {
+    const card = $('.sent');
+    clearTimeout(sentTimer);
+    card.classList.remove('leaving');
+    card.hidden = !text;
+    card.querySelector('p').textContent = text;
+    if (!text || stay) return;
+    sentTimer = setTimeout(() => {
+      card.classList.add('leaving');
+      sentTimer = setTimeout(() => showSent(''), 400); // as long as the animation
+    }, 6000);
   };
   const showAddresses = () => {
     $('.address-box ul').replaceChildren(...addresses.map((address) => {
@@ -213,7 +222,7 @@ if (box) {
         const missed = addresses.length - sent;
         const to = addresses.length === 1 ? addresses[0] : `${sent} ${sent === 1 ? 'person' : 'people'}`;
         clearEmail();
-        showSent(`It’s on its way to ${to}.${missed ? ` ${missed} couldn’t be reached.` : ''}`);
+        showSent(`Your app installation link has been sent to ${to}.${missed ? ` ${missed} couldn’t be reached.` : ''}`, missed > 0);
       } catch (err) {
         showProblem(err.message === INTERRUPTED ? 'Check your connection and try again.' : err.message);
       } finally {
