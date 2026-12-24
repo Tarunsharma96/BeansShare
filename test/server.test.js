@@ -12,6 +12,7 @@ import { drawIcon } from '../lib/drawable.js';
 import { parseBuild } from '../lib/parse.js';
 import { createDiskStore } from '../lib/store-disk.js';
 import { createR2Store } from '../lib/store-r2.js';
+import { decodeVisit, deviceOf, encodeVisit, installer, placeOf } from '../lib/visits.js';
 import { startMailServer } from './mail-server.js';
 
 // Runs on local storage. To run against S3-compatible storage instead, set the
@@ -246,6 +247,64 @@ test('a visitor can email the link of their own build, within limits', async () 
   mail.messages.length = 0;
   for (const each of await (await admin('/admin')).text().then((page) => [...page.matchAll(/name="id" value="([^"]+)"/g)])) await admin(`/admin/${each[1]}/delete`, { method: 'POST' });
   assert.equal((await email(id, { key, emails: ['ann@example.com'] }))[0], 422, 'the build is gone');
+});
+
+test('names the device and place of a download', () => {
+  const device = (ua, more = {}, known) => {
+    const { platform, model, os } = deviceOf({ 'user-agent': ua, ...more }, known);
+    return [platform, model, os].join('|');
+  };
+  const daemon = 'com.apple.appstored/1.0 iOS/17.5.1 model/iPhone15,3 hwp/t8120 build/21F90 (6; dt:282) AMS/1';
+  const safari = (os, version) => `Mozilla/5.0 (iPhone; CPU iPhone OS ${os} like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/${version} Mobile/15E148 Safari/604.1`;
+  const chrome = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36';
+  assert.deepEqual(installer(daemon), { code: 'iPhone15,3', os: '17.5.1' });
+  assert.equal(device(daemon), 'ios|iPhone 14 Pro Max|iOS 17.5.1');
+  assert.equal(device(daemon.replace('15,3', '99,1')), 'ios|iPhone (iPhone99,1)|iOS 17.5.1');
+  assert.equal(device('nsurlsessiond', {}, { code: 'iPhone15,3', os: '18.0' }), 'ios|iPhone 14 Pro Max|iOS 18');
+  assert.equal(device('x', {}, { code: ['iPhone15,3'], os: ['18.0'] }), 'other|Unknown device|', 'an address can repeat a value');
+  assert.equal(device('x', {}, { code: '<b>', os: '18' }), 'other|Unknown device|');
+  assert.equal(device(safari('17_5_1', '17.5')), 'ios|iPhone|iOS 17.5');
+  assert.equal(device(safari('18_6', '26.1')), 'ios|iPhone|iOS 26.1');
+  assert.equal(device(chrome), 'android|Android device|Android');
+  assert.equal(device(chrome, { 'sec-ch-ua-model': '"Pixel 8"', 'sec-ch-ua-platform-version': '"15.0.0"' }), 'android|Pixel 8|Android 15');
+  assert.equal(device('Mozilla/5.0 (Linux; Android 13; SM-S918B Build/TP1A) Chrome/110.0 Mobile'), 'android|Samsung SM-S918B|Android 13');
+  assert.equal(device('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)'), 'other|Mac computer|');
+  assert.equal(device(undefined), 'other|Unknown device|');
+
+  const place = placeOf({ 'x-vercel-ip-country': 'BR', 'x-vercel-ip-city': 'S%C3%A3o%20Paulo', 'x-vercel-ip-latitude': '-23.5475', 'x-vercel-ip-longitude': '-46.6361' });
+  assert.deepEqual(place, { country: 'BR', city: 'São Paulo', lat: -23.5, lon: -46.6 });
+  assert.equal(placeOf({}), null);
+  assert.deepEqual(placeOf({ 'x-vercel-ip-country': 'IN', 'x-vercel-ip-city': '%', 'x-vercel-ip-latitude': 'x' }), { country: 'IN', city: '', lat: null, lon: null });
+
+  const visit = { at: 1766570000000, platform: 'android', model: 'Pixel 8', os: 'Android 15', ...place };
+  assert.deepEqual(decodeVisit(encodeVisit(visit)), visit);
+  assert.ok(encodeVisit({ ...visit, model: '东'.repeat(99), city: '东'.repeat(99) }).length < 250, 'fits in a file name');
+  assert.equal(decodeVisit('.DS_Store'), null);
+});
+
+test('the admin sees which devices downloaded a build', async () => {
+  const daemon = { headers: { 'user-agent': 'com.apple.appstored/1.0 iOS/17.5.1 model/iPhone15,3 hwp/t8120 build/21F90 (6; dt:282) AMS/1' } };
+  const local = (url) => url.replace('https://builds.example.com', '');
+  const { id } = await (await upload('app.ipa')).json();
+  const page = await call(`/b/${id}`);
+  assert.match(page.headers.get('accept-ch'), /Sec-CH-UA-Model/);
+  assert.match(await (await admin(`/admin/${id}`)).text(), /Each device that downloads/);
+
+  const install = (await page.text()).match(/href="itms-services:[^"]*url=([^"]+)"/)[1];
+  const manifest = plist.parse(await (await call(local(decodeURIComponent(install)), daemon)).text());
+  assert.equal((await call(local(manifest.items[0].assets[0].url), { headers: { 'user-agent': 'nsurlsessiond' } })).status, 200);
+  // Not on Vercel, so anyone could have sent these.
+  await call(`/b/${id}/download`, { headers: { 'user-agent': '<b>Windows</b>', 'x-vercel-ip-country': 'FR', 'x-vercel-ip-city': 'Paris' } });
+
+  const html = await (await admin(`/admin/${id}`)).text();
+  assert.match(html, /<strong>iPhone 14 Pro Max<\/strong><span>iOS 17\.5\.1</);
+  assert.match(html, /<strong>Windows computer<\/strong>/);
+  assert.match(html, /<dt>Downloads<\/dt><dd>2</);
+  assert.doesNotMatch(html, /Paris|<b>Windows/);
+  assert.equal((await call(`/admin/${id}`)).status, 302, 'only the admin');
+  assert.equal((await store.list(`downloads/${id}/`)).length, 2);
+  await admin(`/admin/${id}/delete`, { method: 'POST' });
+  assert.deepEqual(await store.list(`downloads/${id}/`), []);
 });
 
 test('files made to keep the reader busy are refused', async () => {

@@ -16,6 +16,7 @@ import { INFO_PAGES, infoPage } from './lib/info.js';
 import { MAX_PASSWORD } from './lib/link-fields.js';
 import { teamsPage } from './lib/teams-page.js';
 import * as views from './lib/views.js';
+import { DEVICE_HINTS, deviceOf, installer, placeOf } from './lib/visits.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const EXTENSION = { android: 'apk', ios: 'ipa' };
@@ -299,13 +300,16 @@ async function loadBuild(req, res, next) {
 
 app.get('/admin/:id', requireAdmin, loadBuild, async (req, res) => {
   const base = baseUrl(req);
+  const [apps, feedback, visits] = await Promise.all([builds.listApps([req.build]), builds.listFeedback(req.build.id), builds.listVisits(req.build.id)]);
   res.send(
     views.managePage(req.build, {
-      app: builds.appOf(req.build, await builds.listApps([req.build])),
+      app: builds.appOf(req.build, apps),
       link: `${base}/b/${req.build.id}`,
       keepDays: config.keepDays,
       saved: 'saved' in req.query,
-      feedback: await builds.listFeedback(req.build.id),
+      feedback,
+      visits,
+      hosted: config.hosted,
       needsHttps: req.build.platform === 'ios' && !base.startsWith('https://'),
     }),
   );
@@ -369,6 +373,7 @@ app.get('/b/:id', shared, async (req, res) => {
   if (req.method === 'GET' && !sent && !auth.isAdmin(req)) {
     await builds.countView(req.build.id).catch((err) => console.error(err)); // never block the page over the count
   }
+  res.set('Accept-CH', DEVICE_HINTS);
   await sendInstallPage(req, res, { sent });
 });
 
@@ -409,7 +414,9 @@ app.get('/b/:id/download', shared, async (req, res) => {
   const extension = EXTENSION[build.platform];
   // Resumed downloads ask for later ranges; count only the start.
   if (req.method === 'GET' && /^(bytes=0-)?$/.test(req.get('range') ?? '')) {
-    await builds.countDownload(build.id).catch((err) => console.error(err)); // never block an install over the count
+    const visit = { ...deviceOf(req.headers, { code: req.query.device, os: req.query.os }), ...(config.hosted && placeOf(req.headers)) };
+    const saved = await Promise.allSettled([builds.countDownload(build.id), builds.recordVisit(build, visit)]);
+    for (const { reason } of saved) if (reason) console.error(reason); // never block an install over the count
   }
   const name = [build.name, build.version].filter(Boolean).join('-').replace(/[^\p{L}\p{N}._-]+/gu, '-');
   const type = builds.MIME[build.platform];
@@ -437,7 +444,10 @@ app.get('/b/:id/qr.svg', shared, async (req, res) => {
 app.get('/b/:id/manifest.plist', shared, (req, res, next) => {
   const { build } = req;
   if (build.platform !== 'ios') return next();
-  const url = `${baseUrl(req)}/b/${build.id}/download?t=${auth.installToken(build)}`;
+  // iOS says which device this is now, but may not when it fetches the build itself.
+  const device = installer(req.get('user-agent'));
+  const about = device ? `&device=${device.code}&os=${device.os}` : '';
+  const url = `${baseUrl(req)}/b/${build.id}/download?t=${auth.installToken(build)}${about}`;
   res.type('text/xml').send(
     plist.build({
       items: [

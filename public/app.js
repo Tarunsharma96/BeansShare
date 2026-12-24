@@ -124,6 +124,15 @@ document.addEventListener('change', (event) => {
   if (event.target.closest('#builds-form')) updatePicked();
 });
 
+// Anywhere on a row opens the build, apart from its own buttons and links.
+document.addEventListener('click', (event) => {
+  const row = event.target.closest('.builds tbody tr');
+  if (!row || event.target.closest('a, button, input, label') || String(getSelection())) return;
+  const { href } = row.querySelector('.name');
+  if (event.metaKey || event.ctrlKey) open(href, '_blank', 'noopener');
+  else location.assign(href);
+});
+
 // Say it once, not again after a reload.
 if (document.querySelector('#deleted')) history.replaceState(null, '', location.pathname);
 

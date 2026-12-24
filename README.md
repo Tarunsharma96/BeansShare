@@ -17,6 +17,7 @@ For the admin:
 - A list of all builds, with search, sorting, filters by platform and label, and download counts
 - Labels for bugs, features, improvements and client builds
 - Version history for each app, with a permanent link and QR code that always open the newest version
+- Downloads of each build by device model, system version and approximate place, with a globe (places only on Vercel)
 - Teams that new links are emailed to
 - Deleting one or several builds, and a bar showing how much storage is used
 
