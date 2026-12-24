@@ -142,6 +142,11 @@ if (box) {
     $('#email-error').hidden = !problem;
     $('#email-error span').textContent = problem;
   };
+  /** Shows the card for a sent link, or hides it if there's nothing to say. */
+  const showSent = (text) => {
+    $('.sent').hidden = !text;
+    $('.sent p').textContent = text;
+  };
   const showAddresses = () => {
     $('.address-box ul').replaceChildren(...addresses.map((address) => {
       const chip = document.createElement('li');
@@ -174,11 +179,11 @@ if (box) {
     emailForm.reset();
     showAddresses();
     showProblem('');
-    $('#email-sent').textContent = '';
+    showSent('');
   };
   if (emailForm) {
     addressInput.addEventListener('input', () => {
-      $('#email-sent').textContent = '';
+      showSent('');
       showProblem('');
       if (/[\s,;]/.test(addressInput.value)) addTyped();
     });
@@ -199,17 +204,21 @@ if (box) {
       const button = emailForm.querySelector('.primary');
       const { id, emailKey } = ready;
       button.disabled = true;
-      $('#email-sent').textContent = 'Sending…';
+      button.setAttribute('aria-busy', 'true');
+      showSent('');
+      const shown = new Promise((resolve) => setTimeout(resolve, 900)); // long enough to see it, even on a fast connection
       try {
         const { sent } = await api('POST', `/api/builds/${id}/email`, { key: emailKey, emails: addresses, message: $('#tester-message').value });
+        await shown;
         const missed = addresses.length - sent;
+        const to = addresses.length === 1 ? addresses[0] : `${sent} ${sent === 1 ? 'person' : 'people'}`;
         clearEmail();
-        $('#email-sent').textContent = `Sent to ${sent} ${sent === 1 ? 'person' : 'people'}.${missed ? ` ${missed} couldn’t be reached.` : ''}`;
+        showSent(`It’s on its way to ${to}.${missed ? ` ${missed} couldn’t be reached.` : ''}`);
       } catch (err) {
-        $('#email-sent').textContent = '';
         showProblem(err.message === INTERRUPTED ? 'Check your connection and try again.' : err.message);
       } finally {
         button.disabled = false;
+        button.removeAttribute('aria-busy');
       }
     });
   }

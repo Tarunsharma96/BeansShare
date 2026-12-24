@@ -343,10 +343,31 @@ progress::-moz-progress-bar { background: var(--blue); }
 .link-box .copied .lucide:nth-of-type(2) { display: block; color: var(--success); }
 #share-email label:first-child { margin-top: 0; }
 #share-email .hint { max-width: none; margin: 8px 0 0; font-size: 13px; }
-#share-email .primary { margin-top: 16px; }
-#share-email .error, #share-email .success, #share-email .note { margin: 14px 0 0; }
-#share-email .success { color: var(--green); }
-#share-email .success:empty { display: none; }
+#share-email .primary { margin: 16px 0 8px; }
+#share-email .error, #share-email .note { margin: 14px 0 0; }
+
+/* While it sends, the button's paper plane flies across again and again. */
+.send { position: relative; overflow: hidden; }
+.send span { display: inline-flex; align-items: center; gap: 8px; }
+.send .busy, .send[aria-busy] .idle { display: none; }
+.send[aria-busy] .busy { display: inline-flex; }
+.send[aria-busy] { color: #fff; background: linear-gradient(100deg, #2563eb, #4f46e5, #0e7490, #2563eb) 0 0 / 300% 100%; border-color: transparent; opacity: 1; cursor: progress; animation: flow 2.4s linear infinite; }
+.send .busy .lucide { animation: fly 1.2s cubic-bezier(0.45, 0, 0.4, 1) infinite; }
+@keyframes flow { to { background-position: -300% 0; } }
+@keyframes fly {
+  0% { opacity: 0; transform: translate(-26px, 12px) scale(0.7); }
+  35%, 55% { opacity: 1; transform: none; }
+  100% { opacity: 0; transform: translate(26px, -20px) scale(0.7); }
+}
+
+.sent { display: flex; align-items: center; gap: 14px; margin-top: 16px; padding: 14px 16px; background: var(--green-tint); border-radius: 14px; animation: rise 0.45s cubic-bezier(0.2, 1.3, 0.4, 1); }
+.sent strong { color: var(--heading); }
+.sent p { margin: 0; font-size: 14px; color: var(--green); overflow-wrap: anywhere; }
+.sent .lucide { flex: none; width: 42px; height: 42px; padding: 10px; color: #fff; background: linear-gradient(135deg, #16a34a, #0d9488); border-radius: 50%; stroke-width: 3; animation: ring 0.9s 0.25s ease-out; }
+.sent .lucide path { stroke-dasharray: 24; animation: draw 0.4s 0.25s ease-out backwards; }
+@keyframes rise { from { opacity: 0; transform: translateY(10px) scale(0.97); } }
+@keyframes ring { from { box-shadow: 0 0 0 0 rgb(22 163 74 / 0.5); } to { box-shadow: 0 0 0 16px rgb(22 163 74 / 0); } }
+@keyframes draw { from { stroke-dashoffset: 24; } }
 .address-box { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px; background: var(--bg); border: 1px solid var(--field); border-radius: 12px; cursor: text; }
 .address-box:focus-within { outline: 2px solid var(--blue); outline-offset: 2px; }
 .address-box ul { display: contents; list-style: none; }
@@ -710,5 +731,5 @@ progress::-moz-progress-bar { background: var(--blue); }
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
-  * { transition: none !important; }
+  *, ::before, ::after { transition: none !important; animation: none !important; }
 }
