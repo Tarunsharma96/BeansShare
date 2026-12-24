@@ -127,14 +127,35 @@ document.addEventListener('change', (event) => {
 // Say it once, not again after a reload.
 if (document.querySelector('#deleted')) history.replaceState(null, '', location.pathname);
 
-let platform = ''; // the chosen chip, kept when an upload refreshes the list
+// What's chosen above the list, kept when an upload refreshes it.
+let platform = '';
+let label = '';
+let sort = 'newest';
 
-/** Shows the builds that match both the chosen chip and the search. */
+// Expired links go last when sorting by what ends soonest.
+const endsAt = (row) => (row.dataset.ends > Date.now() ? Number(row.dataset.ends) : Infinity);
+const ORDER = {
+  newest: () => 0,
+  ending: (a, b) => (endsAt(a) === endsAt(b) ? 0 : endsAt(a) - endsAt(b)),
+  downloads: (a, b) => b.dataset.downloads - a.dataset.downloads,
+};
+function sortBuilds() {
+  const rows = [...document.querySelectorAll('.builds tbody tr')];
+  rows.sort((a, b) => ORDER[sort](a, b) || b.dataset.created - a.dataset.created);
+  document.querySelector('.builds tbody').append(...rows);
+}
+
+/** Shows the builds that match the chosen chip, the chosen label and the search. */
 function filterBuilds() {
   const query = (document.querySelector('#search')?.value ?? '').trim().toLowerCase(); // no search box until the page has loaded with builds
+  const menu = document.querySelector('#label-filter');
+  if (menu) menu.value = label;
+  if (menu?.selectedIndex === -1) menu.value = '';
+  label = menu?.value ?? ''; // the last build with this label may be gone
+  document.querySelector('#sort').value = sort;
   let shown = 0;
   for (const row of document.querySelectorAll('.builds tbody tr')) {
-    row.hidden = !row.textContent.toLowerCase().includes(query) || (platform !== '' && row.dataset.platform !== platform);
+    row.hidden = !row.textContent.toLowerCase().includes(query) || (platform !== '' && row.dataset.platform !== platform) || (label !== '' && ![`type:${row.dataset.type}`, `client:${row.dataset.client}`].includes(label));
     if (!row.hidden) shown++;
     else row.querySelector('[name=id]').checked = false; // never delete what can't be seen
   }
@@ -143,7 +164,26 @@ function filterBuilds() {
   document.querySelector('#builds-form').hidden = shown === 0;
   document.querySelector('#no-match').hidden = shown > 0;
 }
-document.addEventListener('input', (event) => event.target.id === 'search' && filterBuilds());
+document.addEventListener('input', (event) => {
+  if (event.target.id === 'label-filter') label = event.target.value;
+  if (event.target.id === 'sort') sort = event.target.value;
+  if (!['search', 'label-filter', 'sort'].includes(event.target.id)) return;
+  sortBuilds();
+  filterBuilds();
+});
+
+// The QR code of a build in the list.
+document.addEventListener('click', (event) => {
+  const dialog = document.querySelector('#qr');
+  const button = event.target.closest('[data-qr]');
+  if (button) {
+    dialog.querySelector('h2').textContent = button.dataset.title;
+    dialog.querySelector('img').src = button.dataset.qr;
+    dialog.querySelector('p').textContent = button.dataset.note;
+    dialog.querySelector('[data-copy]').dataset.copy = button.dataset.link;
+    dialog.showModal();
+  } else if (event.target === dialog || event.target.closest('[data-close]')) dialog.close(); // outside it, or Close
+});
 document.addEventListener('click', (event) => {
   const chip = event.target.closest('[data-filter]');
   if (!chip) return;

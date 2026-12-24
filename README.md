@@ -91,7 +91,7 @@ Uploads stop at 9 GB in total (`MAX_STORAGE_GB`) to stay inside R2's free 10 GB.
 
 ## The latest version of an app
 
-Builds with the same platform and bundle ID (or package name) are grouped as one app. In the list at `/admin`, choose **versions** under an app's name to see all of them, and the link that always opens the newest.
+Builds with the same platform and bundle ID (or package name) are grouped as one app. In the list at `/admin`, choose **versions** under an app's name to see all of them, and the link that always opens the newest. With only one build, open it and choose **version history**.
 
 - The newest is the one uploaded last, whatever its version number. Expired builds are skipped.
 - Only builds the admin uploads count. Anyone can upload a file with the same bundle ID, so visitors' builds are shown in the history but never opened by the link.

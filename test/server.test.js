@@ -344,7 +344,7 @@ test('the dashboard shows status and counts only visitors’ page views', async 
   assert.equal(JSON.parse((await store.get(`meta/${id}.json`)).body).views, 2);
   const page = async () => (await admin('/admin')).text();
   assert.match(await page(), />Expires soon</);
-  assert.match(await page(), /<tr data-platform="android">/);
+  assert.match(await page(), /<tr data-platform="android" /);
   assert.match(await page(), /data-filter="android"/);
   assert.match(await page(), /class="left">23h</);
   await admin(`/admin/${id}`, post({ expires: '' }));
@@ -385,6 +385,15 @@ test('the admin can label builds, and only the admin sees the label', async () =
   const forClient = await share({ for_client: '1', client: 'Beta Ltd' });
   assert.deepEqual(await clients(), ['Beta Ltd']);
 
+  // The label menu lists what's in use, once each.
+  await admin(`/admin/${id}`, post({ type: 'bug', for_client: '1', client: 'beta ltd', expires: 'keep' }));
+  const list = await dashboard();
+  const menu = list.match(/<select id="label-filter"[\s\S]*?<\/select>/)[0];
+  assert.deepEqual([...menu.matchAll(/value="([^"]*)"/g)].map((m) => m[1]), ['', 'type:bug', 'client:beta ltd']);
+  assert.match(list, /data-type="bug" data-client="beta ltd" data-created="\d+" data-ends="\d+" data-downloads="0"/);
+  assert.ok(list.includes(`data-qr="/b/${id}/qr.svg" data-link="https://builds.example.com/b/${id}"`));
+  await admin(`/admin/${id}`, post({ expires: 'keep' }));
+
   const others = [forClient, await share({ for_client: '1', client: 'Visitor Co' }, call), await share({ type: 'constructor' }), await share({ type: ['bug'] }), await share({ type: 'feature' }, call)];
   assert.equal((await admin('/admin')).status, 200);
   assert.ok(!(await shown()).includes('feature'), 'a visitor’s label is ignored');
@@ -396,7 +405,8 @@ test('an app’s permanent link opens the newest build the admin uploaded', asyn
   const share = async (settings, send, file = 'app.apk') => (await (await upload(file, undefined, undefined, settings, send)).json()).id;
   const text = async (url, send = admin) => (await send(url)).text();
   const older = await share({ expires: '' });
-  const [, app] = (await text('/admin')).match(/href="\/admin\/apps\/([\w-]{11})">.*? 1 version</);
+  const [, app] = (await text(`/admin/${older}`)).match(/href="\/admin\/apps\/([\w-]{11})">version history</);
+  assert.doesNotMatch(await text('/admin'), /\/admin\/apps\//, 'one build needs no history');
   const opens = async () => (await call(`/a/${app}`)).headers.get('location');
   assert.equal(await opens(), `/b/${older}`);
   assert.equal((await call(`/a/${app}`)).headers.get('cache-control'), 'no-store');
@@ -441,7 +451,9 @@ test('repeat uploads of the same version are numbered', async () => {
   const shown = async () => Object.fromEntries([...(await (await admin('/admin')).text()).matchAll(/value="([\w-]{11})" data-name="[^"]*?(?:, (Upload \d+))?"/g)].map((m) => [m[1], m[2]]));
   for (const id of Object.keys(await shown())) await admin(`/admin/${id}/delete`, { method: 'POST' }); // left by earlier tests
   const first = await share();
+  assert.match(await (await admin('/admin')).text(), /data-filter="ios"[^>]* disabled [^>]*>(?:(?!<span>|<\/button>)[\s\S])*iOS<\/button>/, 'no iOS builds, so its chip is off and has no count');
   const other = await share('app.ipa');
+  assert.match(await (await admin('/admin')).text(), /data-filter="ios" aria-pressed="false">(?:(?!<\/button>)[\s\S])*iOS <span>1<\/span>/);
   assert.deepEqual(await shown(), { [first]: undefined, [other]: undefined }, 'one upload of each needs no number');
   const second = await share();
   const third = await share();
