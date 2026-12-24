@@ -229,7 +229,7 @@ async function emailLink(build, link, { admin, chosen }) {
     if (!admin && !visitors) return undefined;
     const addresses = emails.recipients(teams, admin && Array.isArray(chosen) ? chosen : null);
     if (!addresses.length) return undefined;
-    return await emails.send(addresses, emails.linkMessage(build, link));
+    return await emails.send(addresses, await emails.linkMessage(build, link));
   } catch (err) {
     console.error('Link not emailed:', err.code ?? err.message);
     return 0; // the link itself still works
@@ -262,7 +262,7 @@ app.post('/api/builds/:id/email', json, async (req, res) => {
   const { addresses, note } = emails.readTesters(req.body);
   await emails.reserveVisitorEmails(auth.visitorId(req), addresses.length);
   try {
-    res.json({ sent: await emails.send(addresses, emails.visitorMessage(build, `${baseUrl(req)}/b/${id}`, note)) });
+    res.json({ sent: await emails.send(addresses, await emails.visitorMessage(build, `${baseUrl(req)}/b/${id}`, note)) });
   } catch (err) {
     console.error('Testers not emailed:', err.code ?? err.message);
     throw new BuildError(err.code === 'EENVELOPE' ? 'The email was refused. Check the addresses and try again.' : 'The email couldn’t be sent. Share the link instead.');

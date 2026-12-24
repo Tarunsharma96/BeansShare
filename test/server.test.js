@@ -625,6 +625,8 @@ test('new links are emailed to the teams the admin chooses', async () => {
     assert.ok(body.includes(`https://builds.example.com/b/${sent.id}`));
     assert.ok(body.includes('This build is locked') && !body.includes('maps1'), 'the password isn’t sent');
     assert.ok(body.includes('Try &lt;b&gt;maps&lt;/b&gt;'));
+    assert.match(body, /src="cid:qr@beansshare"/);
+    assert.match(message.text, /Content-Type: image\/png[\s\S]*Content-Id: <qr@beansshare>/i, 'the QR code is attached');
   }
   assert.deepEqual(sentTo(), ['ann@example.com', 'bob@example.com']);
   assert.equal((await share({ teams: [qa, dev] })).emailed, 3);
@@ -638,6 +640,17 @@ test('new links are emailed to the teams the admin chooses', async () => {
   await change('/visitors', { visitors: '1' });
   assert.ok(!('emailed' in (await share({ teams: [] }, call))));
   assert.equal(sentTo().length, 3);
+
+  // A tester who is also in a team gets both emails. The second has its own subject, so mail apps don't fold them together.
+  await store.delete('settings/visitor-emails.json'); // the test of the daily limit used it up
+  const both = await share({ notes: 'New maps' }, call);
+  assert.equal((await call(`/api/builds/${both.id}/email`, sendJson({ key: both.emailKey, emails: ['ann@example.com'], message: 'Please try the maps' }))).status, 200);
+  const [first, second] = mail.messages.filter((m) => m.to[0] === 'ann@example.com');
+  assert.match(first.text, /^Subject: Trail & Log 2\.4\.1 \(241\) is ready to install/m);
+  assert.doesNotMatch(second.text, /^Subject:.*ready to install/m);
+  assert.ok(!plain(first).includes('Please try the maps') && plain(second).includes('Please try the maps'));
+  assert.equal((await call(`/b/${both.id}`)).status, 200, 'emailing leaves the build in place');
+  sentTo();
   await change('/visitors', {});
 
   // One bad address doesn't stop the others, and no failure stops the link.
