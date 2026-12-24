@@ -2,14 +2,23 @@
 
 Upload an Android APK or iOS IPA, get a link and QR code, and let testers install it from their phone. Run it on your own computer, or online with Vercel and Cloudflare R2.
 
-- Reads the app's name, icon, version and minimum OS from the file
-- Install page that adapts to Android, iPhone and desktop
+For everyone:
+
 - Uploading without an account, up to 20 builds or 2 GB a day per visitor
-- Optional password, expiry date and release notes for each link
-- Version history for each app, with a permanent link and QR code that always open the newest version
-- Download counts, search and delete
+- Reads the app's name, icon, version and minimum OS from the file
+- A link and QR code for each build, with an optional password, expiry date and release notes
+- Emails the link, a QR code and a message to testers
+- Install page that adapts to Android, iPhone and desktop, where testers can leave feedback
 - Light and dark themes, following the device unless a visitor switches
 - Files up to 500 MB, deleted automatically 14 days after upload (`MAX_UPLOAD_MB` and `KEEP_DAYS`)
+
+For the admin:
+
+- A list of all builds, with search, sorting, filters by platform and label, and download counts
+- Labels for bugs, features, improvements and client builds
+- Version history for each app, with a permanent link and QR code that always open the newest version
+- Teams that new links are emailed to
+- Deleting one or several builds, and a bar showing how much storage is used
 
 ## Run it
 
