@@ -179,6 +179,75 @@ test('anyone can upload, within a daily limit', async () => {
   await Promise.all(ids.map((each) => admin(`/admin/${each}/delete`, { method: 'POST' })));
 });
 
+test('visitors get their own ready screen, with when the link ends', async () => {
+  const visitorPage = await (await call('/')).text();
+  assert.match(visitorPage, /Your app is ready/);
+  assert.match(visitorPage, /data-type="ipa">iOS \.ipa<.*data-type="apk">Android \.apk</);
+  assert.doesNotMatch(visitorPage, /Manage build|class="emailed"/);
+  const adminPage = await (await admin('/admin')).text();
+  assert.match(adminPage, /Manage build/);
+  assert.doesNotMatch(adminPage, /Your app is ready|Email testers/);
+
+  const DAY = 24 * 60 * 60 * 1000;
+  for (const [expires, days] of [['3', 3], ['', 14]]) {
+    const { id, ends } = await (await upload('app.apk', undefined, undefined, { expires }, call)).json();
+    assert.ok(Math.abs(ends - Date.now() - days * DAY) < 60000);
+    await admin(`/admin/${id}/delete`, { method: 'POST' });
+  }
+});
+
+test('a visitor can email the link of their own build, within limits', async () => {
+  mail.messages.length = 0;
+  const share = async (settings = {}) => (await upload('app.apk', undefined, undefined, settings, call)).json();
+  const email = async (id, body, send = call) => {
+    const res = await send(`/api/builds/${id}/email`, sendJson(body));
+    return [res.status, await res.json()];
+  };
+  const { id, emailKey: key } = await share({ password: 'maps1', notes: 'See https://evil.example' });
+  const other = await share();
+  assert.ok(!('emailKey' in (await (await upload('app.apk')).json())), 'the admin has teams instead');
+
+  const [status, { sent }] = await email(id, { key, emails: ['Ann@example.com', 'ann@example.com ', 'bob@example.com'], message: 'Hello <b>there</b>' });
+  assert.deepEqual([status, sent], [200, 2]);
+  assert.deepEqual(mail.messages.map((m) => m.to.join()).sort(), ['ann@example.com', 'bob@example.com']);
+  const text = mail.messages[0].text.replace(/=\r\n/g, '');
+  assert.ok(text.includes(`/b/${id}`) && text.includes('Hello <b>there</b>') && text.includes('Hello &lt;b&gt;there&lt;/b&gt;'));
+  assert.ok(text.includes('This build is locked') && !text.includes('maps1') && !text.includes('evil.example'), 'no password or release notes');
+
+  mail.messages.length = 0;
+  const refused = [
+    [{ emails: ['ann@example.com'] }, /only email a link on the day/],
+    [{ key: other.emailKey, emails: ['ann@example.com'] }, /only email a link on the day/],
+    [{ key, emails: [] }, /at least one/],
+    [{ key, emails: 'ann@example.com' }, /at least one/],
+    [{ key, emails: ['ann@example.com', 'nope'] }, /“nope” isn’t/],
+    [{ key, emails: ['ann@example.com,bob@example.com'] }, /isn’t a complete/],
+    [{ key, emails: ['ann@example.com\r\nBcc: x@example.com'] }, /isn’t a complete/],
+    [{ key, emails: Array.from({ length: 11 }, (_, i) => `t${i}@example.com`) }, /up to 10/],
+    [{ key, emails: ['ann@example.com'], message: 'Go to evil.com/login' }, /web address/],
+    [{ key, emails: ['ann@example.com'], message: 'x'.repeat(501) }, /500/],
+    [{ key, emails: ['refused@example.com'] }, /was refused/],
+  ];
+  for (const [body, problem] of refused) {
+    const [code, { error }] = await email(id, body);
+    assert.equal(code, 422);
+    assert.match(error, problem);
+  }
+  assert.equal(mail.messages.length, 0);
+
+  // 2 sent and 1 refused so far. The limit is 30 a day.
+  const ten = Array.from({ length: 10 }, (_, i) => `t${i}@example.com`);
+  assert.equal((await email(id, { key, emails: ten }))[0], 200);
+  assert.equal((await email(id, { key, emails: ten }))[0], 200);
+  assert.match((await email(id, { key, emails: ten }))[1].error, /30 people a day/);
+  assert.equal((await email(id, { key, emails: ten.slice(0, 7) }))[0], 200);
+  assert.equal(mail.messages.length, 27);
+  assert.doesNotMatch(String((await store.get('settings/visitor-emails.json')).body), /@/, 'addresses aren’t stored');
+  mail.messages.length = 0;
+  for (const each of await (await admin('/admin')).text().then((page) => [...page.matchAll(/name="id" value="([^"]+)"/g)])) await admin(`/admin/${each[1]}/delete`, { method: 'POST' });
+  assert.equal((await email(id, { key, emails: ['ann@example.com'] }))[0], 422, 'the build is gone');
+});
+
 test('files made to keep the reader busy are refused', async () => {
   const reference = { type: 1, data: 0x7f010000, string: null };
   const vector = { name: 'vector', attrs: new Map(), children: [{ name: 'path', attrs: new Map([[0x01010404, { type: 3, data: 0, string: 'loop.xml' }]]), children: [] }] };

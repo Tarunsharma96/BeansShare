@@ -101,6 +101,8 @@ Builds with the same platform and bundle ID (or package name) are grouped as one
 
 ## Emailing links
 
+Visitors can also email the link of a build they just uploaded, once an email account is set up. The emails come from that account, so there are limits: 10 people at a time, 30 a day for each visitor and 100 a day for all visitors together. Their message can't include web addresses.
+
 At `/admin/teams`, the admin creates teams of email addresses, then chooses which teams get each new link. BeansShare sends from an email account you choose. With Gmail or Google Workspace, turn on 2-Step Verification, create an app password at https://myaccount.google.com/apppasswords, and set `SMTP_USER` (the full address) and `SMTP_PASSWORD` in `.env` or in Vercel. Other providers also need `SMTP_HOST`, `SMTP_PORT` (465 or 587) and `MAIL_FROM`.
 
 ## Installing on iPhone

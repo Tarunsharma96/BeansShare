@@ -69,6 +69,8 @@ const siteOptions = (req) => ({
   keepDays: config.keepDays,
   contactEmail: config.contactEmail,
   r2: Boolean(config.r2),
+  canEmail: Boolean(config.mail),
+  hosted: config.hosted,
 });
 
 /** The teams to offer when uploading. Only the admin can choose, once there is an account to send from. */
@@ -247,7 +249,24 @@ app.post('/api/uploads/:id/finish', express.json({ limit: '50kb' }), async (req,
   }
   if (build.password_hash && !admin) auth.unlock(req, res, build); // they just chose the password
   const emailed = await emailLink(build, `${baseUrl(req)}/b/${id}`, { admin, chosen: req.body?.teams });
-  res.status(201).json({ ...(admin && { emailed }), id, url: admin ? `/admin/${id}` : `/b/${id}`, link: `${baseUrl(req)}/b/${id}` });
+  res.status(201).json({ ...(admin && { emailed }), id, url: admin ? `/admin/${id}` : `/b/${id}`, link: `${baseUrl(req)}/b/${id}`, ...(!admin && config.mail && { emailKey: auth.emailKey(id) }), ends: views.linkEnds(build, config.keepDays) });
+});
+
+/** Emails a build's link to testers, for the visitor who uploaded it. */
+app.post('/api/builds/:id/email', json, async (req, res) => {
+  const { id } = req.params;
+  if (!config.mail) throw new BuildError('This site can’t send emails yet. Share the link instead.');
+  if (!auth.canEmail(id, req.body?.key)) throw new BuildError('You can only email a link on the day you upload the build. Share the link instead.');
+  const build = await builds.getBuild(id);
+  if (!build || views.linkEnds(build, config.keepDays) < Date.now()) throw new BuildError('This link has stopped working. Upload the build again.');
+  const { addresses, note } = emails.readTesters(req.body);
+  await emails.reserveVisitorEmails(auth.visitorId(req), addresses.length);
+  try {
+    res.json({ sent: await emails.send(addresses, emails.visitorMessage(build, `${baseUrl(req)}/b/${id}`, note)) });
+  } catch (err) {
+    console.error('Testers not emailed:', err.code ?? err.message);
+    throw new BuildError(err.code === 'EENVELOPE' ? 'The email was refused. Check the addresses and try again.' : 'The email couldn’t be sent. Share the link instead.');
+  }
 });
 
 app.delete('/api/uploads/:id', async (req, res) => {

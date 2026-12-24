@@ -72,7 +72,7 @@ if (box) {
   const $ = (selector) => box.querySelector(selector);
   const input = $('input[type=file]');
   let file;
-  const form = $('form');
+  const form = $('form[data-state]');
   let state = 'idle';
   let running; // the AbortController of the current upload
 
@@ -105,6 +105,115 @@ if (box) {
     document.querySelector('#search')?.dispatchEvent(new Event('input', { bubbles: true })); // keep the search applied
   };
 
+  // The screen a visitor gets after uploading. The admin has another one.
+  let ready;
+  const showReady = (build) => {
+    ready = build;
+    const days = Math.ceil((build.ends - Date.now()) / (24 * 60 * 60 * 1000));
+    $('.expiry strong').textContent = new Date(build.ends).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+    $('.days').textContent = `Expires in ${days} ${days === 1 ? 'day' : 'days'}`;
+    $('.days').classList.toggle('few', days <= 3);
+    if (emailForm) clearEmail();
+    if (tabs.length) selectTab(tabs[0]);
+  };
+  const tabs = [...box.querySelectorAll('[role=tab]')];
+  const selectTab = (chosen) => {
+    for (const tab of tabs) {
+      tab.setAttribute('aria-selected', tab === chosen);
+      tab.tabIndex = tab === chosen ? 0 : -1;
+      $(`#${tab.getAttribute('aria-controls')}`).hidden = tab !== chosen;
+    }
+  };
+  for (const tab of tabs) {
+    tab.addEventListener('click', () => selectTab(tab));
+    tab.addEventListener('keydown', (event) => {
+      if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+      const other = tabs.find((each) => each !== tab); // there are two
+      selectTab(other);
+      other.focus();
+    });
+  }
+
+  // Emailing testers. Each address becomes a chip once a comma, a space or Enter follows it.
+  const emailForm = $('form#share-email');
+  const addressInput = $('#tester-emails');
+  let addresses = [];
+  const showProblem = (problem) => {
+    $('#email-error').hidden = !problem;
+    $('#email-error span').textContent = problem;
+  };
+  const showAddresses = () => {
+    $('.address-box ul').replaceChildren(...addresses.map((address) => {
+      const chip = document.createElement('li');
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = '×';
+      remove.setAttribute('aria-label', `Remove ${address}`);
+      remove.addEventListener('click', () => {
+        addresses = addresses.filter((each) => each !== address);
+        showAddresses();
+        addressInput.focus();
+      });
+      chip.append(address, remove);
+      return chip;
+    }));
+  };
+  /** Turns what's typed into chips. Anything that isn't an address stays in the box. Returns whether all were. */
+  const addTyped = () => {
+    const parts = addressInput.value.split(/[\s,;]+/).filter(Boolean);
+    const good = parts.filter((part) => /^[^\s@<>"?&]+@[^\s@<>"?&]+\.[^\s@<>"?&]+$/.test(part));
+    const wrong = parts.filter((part) => !good.includes(part));
+    addresses = [...new Set([...addresses, ...good.map((address) => address.toLowerCase())])];
+    addressInput.value = wrong.join(' ');
+    showAddresses();
+    showProblem(wrong.length ? `“${wrong[0]}” isn’t a complete email address.` : '');
+    return !wrong.length;
+  };
+  const clearEmail = () => {
+    addresses = [];
+    emailForm.reset();
+    showAddresses();
+    showProblem('');
+    $('#email-sent').textContent = '';
+  };
+  if (emailForm) {
+    addressInput.addEventListener('input', () => {
+      $('#email-sent').textContent = '';
+      showProblem('');
+      if (/[\s,;]/.test(addressInput.value)) addTyped();
+    });
+    addressInput.addEventListener('change', addTyped);
+    addressInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && addressInput.value.trim()) {
+        event.preventDefault();
+        addTyped();
+      } else if (event.key === 'Backspace' && !addressInput.value) {
+        addresses.pop();
+        showAddresses();
+      }
+    });
+    $('.address-box').addEventListener('click', (event) => event.target === event.currentTarget && addressInput.focus());
+    emailForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (!addTyped()) return addressInput.focus();
+      const button = emailForm.querySelector('.primary');
+      const { id, emailKey } = ready;
+      button.disabled = true;
+      $('#email-sent').textContent = 'Sending…';
+      try {
+        const { sent } = await api('POST', `/api/builds/${id}/email`, { key: emailKey, emails: addresses, message: $('#tester-message').value });
+        const missed = addresses.length - sent;
+        clearEmail();
+        $('#email-sent').textContent = `Sent to ${sent} ${sent === 1 ? 'person' : 'people'}.${missed ? ` ${missed} couldn’t be reached.` : ''}`;
+      } catch (err) {
+        $('#email-sent').textContent = '';
+        showProblem(err.message === INTERRUPTED ? 'Check your connection and try again.' : err.message);
+      } finally {
+        button.disabled = false;
+      }
+    });
+  }
+
   const upload = async () => {
     const fields = new FormData(form);
     const settings = { ...Object.fromEntries(fields), teams: fields.getAll('teams') };
@@ -120,7 +229,7 @@ if (box) {
       abort.signal.throwIfAborted();
       progress(100);
       $('[data-action=cancel]').hidden = true; // too late to cancel
-      const { url, link, emailed } = await api('POST', `/api/uploads/${id}/finish`, settings);
+      const { url, link, emailed, emailKey, ends } = await api('POST', `/api/uploads/${id}/finish`, settings);
       $('.qr').src = `/b/${id}/qr.svg`;
       $('#upload-link').value = link;
       $('[data-copy]').dataset.copy = link;
@@ -131,6 +240,7 @@ if (box) {
         note.hidden = emailed === undefined;
         note.textContent = emailed ? `Emailed to ${emailed} ${emailed === 1 ? 'person' : 'people'}.` : 'The email couldn’t be sent, so share the link yourself. Send a test from the Teams page to find out why.';
       }
+      if ($('.ready')) showReady({ id, emailKey, ends });
       form.reset();
       show('done');
       refreshList().catch(() => {});
@@ -167,6 +277,7 @@ if (box) {
     $('.file-name').textContent = file.name;
     $('.file-size').textContent = fileSize(file.size);
     for (const mark of box.querySelectorAll('[data-mark]')) mark.hidden = mark.dataset.mark !== (type ?? 'other');
+    for (const tag of box.querySelectorAll('[data-type]')) tag.toggleAttribute('data-on', tag.dataset.type === type); // the other one is faded
     if (!type) return fail('Choose a file that ends in .apk or .ipa.', false);
     if (file.size > Number(box.dataset.max)) return fail(`This file is over the ${fileSize(Number(box.dataset.max))} limit.`, false);
     show('settings');
