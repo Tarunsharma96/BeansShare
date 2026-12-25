@@ -15,6 +15,7 @@ import { installPage } from './lib/install.js';
 import { INFO_PAGES, infoPage } from './lib/info.js';
 import { MAX_PASSWORD } from './lib/link-fields.js';
 import { teamsPage } from './lib/teams-page.js';
+import { noticeList, noticeOf } from './lib/notices.js';
 import * as views from './lib/views.js';
 import { DEVICE_HINTS, deviceOf, installer, placeOf } from './lib/visits.js';
 
@@ -118,6 +119,14 @@ app.get('/admin', async (req, res) => {
   };
   res.send(views.dashboardPage(list, { teams, history, maxBytes: config.maxUploadBytes, keepDays: config.keepDays, base: baseUrl(req), deleted: Number(req.query.deleted) || 0, pending, maxStorage: config.maxStorageBytes, bucket: config.r2 && config.r2.bucket }));
 });
+
+app.use('/admin/notifications', (req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  if (!auth.isAdmin(req)) return res.status(401).end();
+  next();
+});
+app.get('/admin/notifications', async (req, res) => res.send(noticeList(await builds.listUnread())));
+app.get('/admin/notifications/count', async (req, res) => res.json({ unread: await builds.countUnread() }));
 
 // `only` comes from a row's own button, which ignores the ticked boxes.
 app.post('/admin/delete', requireAdmin, form, async (req, res) => {
@@ -249,6 +258,10 @@ app.post('/api/uploads/:id/finish', express.json({ limit: '50kb' }), async (req,
     throw err;
   }
   if (build.password_hash && !admin) auth.unlock(req, res, build); // they just chose the password
+  if (!admin) {
+    const from = { ...deviceOf(req.headers), ...(config.hosted && placeOf(req.headers)) };
+    await builds.addNotice(noticeOf(build, from)).catch((err) => console.error('Admin not notified:', err)); // the link itself still works
+  }
   const emailed = await emailLink(build, `${baseUrl(req)}/b/${id}`, { admin, chosen: req.body?.teams });
   res.status(201).json({ ...(admin && { emailed }), id, url: admin ? `/admin/${id}` : `/b/${id}`, link: `${baseUrl(req)}/b/${id}`, ...(!admin && config.mail && { emailKey: auth.emailKey(id) }), ends: views.linkEnds(build, config.keepDays) });
 });
@@ -289,6 +302,7 @@ if (!config.r2) {
 app.get('/api/cron/cleanup', async (req, res) => {
   if (!config.cronSecret || !auth.same(req.get('authorization') ?? '', `Bearer ${config.cronSecret}`)) return res.status(401).end();
   await builds.cleanUp();
+  await builds.sweepNotices();
   res.json({ ok: true });
 });
 
@@ -300,7 +314,13 @@ async function loadBuild(req, res, next) {
 
 app.get('/admin/:id', requireAdmin, loadBuild, async (req, res) => {
   const base = baseUrl(req);
-  const [apps, feedback, visits] = await Promise.all([builds.listApps([req.build]), builds.listFeedback(req.build.id), builds.listVisits(req.build.id)]);
+  const { id } = req.build;
+  const [apps, feedback, visits] = await Promise.all([
+    builds.listApps([req.build]),
+    builds.listFeedback(id),
+    builds.listVisits(id),
+    req.build.visitor && builds.markRead(id).catch((err) => console.error(err)), // before the page asks how many are unread
+  ]);
   res.send(
     views.managePage(req.build, {
       app: builds.appOf(req.build, apps),
@@ -485,7 +505,7 @@ if (!config.hosted) {
     if (config.r2) console.log(`Builds are stored in the R2 bucket "${config.r2.bucket}"`);
   });
   server.requestTimeout = 0; // Node's 5-minute default would cut off slow uploads.
-  setInterval(() => builds.cleanUp().catch(console.error), 60 * 60 * 1000).unref();
+  setInterval(() => builds.cleanUp().then(builds.sweepNotices).catch(console.error), 60 * 60 * 1000).unref();
 }
 
 export default app;

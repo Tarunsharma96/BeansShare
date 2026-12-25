@@ -18,6 +18,7 @@ For the admin:
 - Labels for bugs, features, improvements and client builds
 - Version history for each app, with a permanent link and QR code that always open the newest version
 - Downloads of each build by device model, system version and approximate place, with a globe (places only on Vercel)
+- A bell that shows builds uploaded without logging in, until an admin opens them
 - Teams that new links are emailed to
 - Deleting one or several builds, and a bar showing how much storage is used
 

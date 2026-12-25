@@ -399,8 +399,28 @@ progress::-moz-progress-bar { background: var(--blue); }
 .app { display: grid; grid-template-columns: 248px minmax(0, 1fr); }
 .app main { padding-block: 36px 72px; container-type: inline-size; }
 .app h2 { font-size: 22px; }
-.sidebar { position: sticky; top: 0; display: flex; flex-direction: column; gap: 32px; height: 100vh; padding: 28px 16px 20px; background: var(--sidebar); }
+.sidebar { position: sticky; z-index: 5; top: 0; display: flex; flex-direction: column; gap: 32px; height: 100vh; padding: 28px 16px 20px; background: var(--sidebar); }
 .sidebar .brand { padding-inline: 8px; color: #fff; }
+/* The bell, and the panel it opens */
+.notify { position: absolute; top: 28px; right: 14px; }
+.bell { position: relative; width: 40px; min-height: 40px; padding: 0; color: #cbd5e1; background: none; border-color: transparent; border-radius: 10px; }
+.bell:hover, .bell[aria-expanded=true] { color: #fff; background: rgb(255 255 255 / 10%); }
+.bell .lucide { width: 21px; height: 21px; }
+.bell b { position: absolute; top: 1px; right: 0; min-width: 19px; padding: 0 5px; font-size: 11px; line-height: 19px; font-weight: 700; color: #fff; text-align: center; background: #dc2626; border-radius: 99px; box-shadow: 0 0 0 2px var(--sidebar); }
+#notices { position: absolute; top: 0; left: calc(100% + 26px); width: 380px; padding: 18px 0 0; color: var(--body); background: var(--bg); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--lift); overflow: hidden; }
+#notices h2 { padding: 0 20px; font-size: 18px; }
+#notices p { margin: 2px 0 14px; padding: 0 20px; font-size: 14px; }
+#notices .none { margin: 0; padding: 28px 20px; text-align: center; border-top: 1px solid var(--line); }
+#notices ul { max-height: min(460px, calc(100vh - 150px)); margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+#notices ul + p { margin: 0; padding: 12px 20px; border-top: 1px solid var(--line); }
+#notices a { display: flex; align-items: flex-start; gap: 14px; padding: 14px 20px; color: var(--body); text-decoration: none; background: var(--red-tint); border-top: 1px solid var(--line); }
+#notices a:hover { background: var(--grey); }
+#notices :focus-visible { outline-color: var(--blue); outline-offset: -3px; }
+#notices .mark { display: grid; flex: none; place-items: center; width: 40px; height: 40px; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; }
+#notices .mark svg { width: 21px; height: 21px; }
+#notices .what { display: grid; flex: 1; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+#notices strong { font-size: 15px; color: var(--heading); }
+#notices .dot { flex: none; width: 9px; height: 9px; margin-top: 7px; background: #dc2626; border-radius: 50%; }
 .sidebar nav { flex: 1; display: flex; flex-direction: column; gap: 4px; }
 .sidebar nav a, .sidebar nav button { display: flex; align-items: center; justify-content: flex-start; gap: 12px; width: 100%; min-height: 46px; padding: 0 14px; font-size: 15px; font-weight: 500; color: #cbd5e1; background: none; border: 0; border-radius: 10px; text-decoration: none; transition: background-color 0.15s; }
 .sidebar nav .lucide { width: 20px; height: 20px; }
@@ -715,6 +735,8 @@ progress::-moz-progress-bar { background: var(--blue); }
   .app { display: block; }
   .sidebar { z-index: 10; flex-direction: row; align-items: center; justify-content: space-between; height: 64px; padding: 0 20px; }
   .sidebar .brand { padding: 0; }
+  .notify { position: static; margin: 0 8px 0 auto; }
+  #notices { position: fixed; top: 72px; left: auto; right: 12px; width: min(380px, calc(100vw - 24px)); }
   .sidebar .menu-button { display: inline-flex; color: #fff; background: none; border-color: rgb(255 255 255 / 25%); }
   .sidebar nav { position: absolute; top: 100%; left: 0; right: 0; display: none; padding: 8px 12px 16px; background: var(--sidebar); box-shadow: var(--lift); }
   .sidebar nav.open { display: flex; }

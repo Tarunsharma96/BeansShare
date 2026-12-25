@@ -32,6 +32,7 @@ await step('Refuse to overwrite newer changes', async () => {
   const { etag } = await store.get(`${prefix}a`);
   if (!(await store.put(`${prefix}a`, Buffer.from('two'), { ifMatch: etag }))) return 'a valid change was refused';
   if (await store.put(`${prefix}a`, Buffer.from('three'), { ifMatch: etag })) return 'an outdated change was accepted';
+  if (await store.put(`${prefix}a`, Buffer.from('four'), { ifNew: true })) return 'an existing file was replaced';
 });
 await step('Upload in parts and download with a file name', async () => {
   const key = `${prefix}b`;

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -305,6 +306,92 @@ test('the admin sees which devices downloaded a build', async () => {
   assert.equal((await store.list(`downloads/${id}/`)).length, 2);
   await admin(`/admin/${id}/delete`, { method: 'POST' });
   assert.deepEqual(await store.list(`downloads/${id}/`), []);
+});
+
+test('the admin is told about each build a visitor uploads, until they open it', async () => {
+  const unread = async () => {
+    const text = await (await admin('/admin/notifications')).text();
+    return [Number(text.match(/data-count="(\d+)"/)[1]), text];
+  };
+  const count = async () => (await (await admin('/admin/notifications/count')).json()).unread;
+  const file = async (state, id) => JSON.parse((await store.get(`notices/${state}/${id}.json`))?.body ?? 'null');
+  assert.equal(await count(), 0, 'deleted with the builds of earlier tests');
+  assert.equal((await unread())[0], 0);
+  assert.match((await unread())[1], /No unread notifications/);
+  for (const path of ['', '/count']) assert.equal((await call(`/admin/notifications${path}`)).status, 401, 'only admins');
+
+  const own = await (await upload('app.ipa')).json();
+  assert.equal((await unread())[0], 0, 'not about the admin’s own builds');
+  const first = await (await upload('app.apk', undefined, undefined, {}, call)).json();
+  assert.equal((await call(`/api/uploads/${first.id}/finish`, sendJson({}))).status, 422);
+  const second = await (await upload('app.ipa', undefined, undefined, {}, call)).json();
+  assert.equal(await count(), 2);
+  assert.deepEqual([(await file('unread', first.id)).is_read, (await file('unread', first.id)).version], [false, '2.4.1']);
+  const [total, text] = await unread();
+  assert.equal(total, 2, 'one for each upload, also if it’s finished twice');
+  assert.ok(text.indexOf(second.id) < text.indexOf(first.id), 'newest first');
+  assert.match(text, /<strong>Trail &amp; Log<\/strong><span>Android 2\.4\.1 \(241\)<\/span><span><time data-clock/);
+
+  assert.equal((await call(`/b/${first.id}`)).status, 200);
+  assert.equal((await call(`/admin/${first.id}`)).status, 302);
+  assert.equal((await unread())[0], 2, 'only an admin opening it counts');
+  await admin(`/admin/${first.id}`);
+  const [left, rest] = await unread();
+  assert.equal(left, 1);
+  assert.ok(!rest.includes(first.id) && rest.includes(second.id));
+  assert.equal(await count(), 1);
+  assert.equal(await file('unread', first.id), null);
+  assert.equal((await file('read', first.id)).is_read, true, 'kept after it’s read');
+  await admin(`/admin/${first.id}`); // again
+  assert.equal(await count(), 1);
+
+  // Cut off halfway: the files are right and the index isn't.
+  for (const ids of [[], [first.id, second.id, 'aaaaaaaaaaa']]) {
+    await store.put('notices/unread-index.json', Buffer.from(JSON.stringify({ ids })));
+    assert.equal(await count(), ids.length);
+    assert.equal((await unread())[0], 1);
+    assert.equal(await count(), 1, 'opening the panel repairs it');
+  }
+
+  // Several at the same moment.
+  const many = await Promise.all(Array.from({ length: 5 }, async () => (await upload('compact.apk', undefined, undefined, {}, call)).json()));
+  assert.equal(await count(), 6);
+  await Promise.all(many.slice(0, 3).map(({ id }) => admin(`/admin/${id}`)));
+  assert.equal(await count(), 3);
+  await admin('/admin/delete', post(many.map(({ id }) => ['id', id])));
+  assert.equal(await count(), 1);
+  for (const { id } of many) assert.deepEqual([await file('unread', id), await file('read', id)], [null, null]);
+
+  // Left behind by a build that's gone.
+  await store.put('notices/read/aaaaaaaaaaa.json', Buffer.from('{}'));
+  assert.equal((await call('/api/cron/cleanup', { headers: { authorization: 'Bearer test-cron' } })).status, 200);
+  assert.deepEqual(await store.list('notices/read/'), [`notices/read/${first.id}.json`]);
+  await admin(`/admin/${second.id}/delete`, { method: 'POST' });
+  assert.equal(await count(), 0, 'gone with its build');
+  assert.equal((await unread())[0], 0);
+  for (const { id } of [own, first]) await admin(`/admin/${id}/delete`, { method: 'POST' });
+  assert.deepEqual(await store.list('notices/read/'), []);
+  assert.match(await (await admin('/admin/teams')).text(), /class="bell"/);
+  assert.doesNotMatch(await (await call('/')).text(), /class="bell"/);
+});
+
+test('storage refuses to replace a file that has to be new', async () => {
+  await store.put('check/new.json', Buffer.from('1'));
+  assert.equal(await store.put('check/new.json', Buffer.from('2'), { ifNew: true }), false);
+  await store.delete('check/new.json');
+  assert.equal(await store.put('check/new.json', Buffer.from('2'), { ifNew: true }), true);
+  await store.delete('check/new.json');
+
+  const seen = [];
+  const fake = http.createServer((req, res) => {
+    seen.push([req.method, req.headers['if-none-match']]);
+    res.writeHead(412).end();
+  });
+  await new Promise((resolve) => fake.listen(0, '127.0.0.1', resolve));
+  const online = createR2Store({ endpoint: `http://127.0.0.1:${fake.address().port}`, bucket: 'b', accessKeyId: 'a', secretAccessKey: 's' });
+  assert.equal(await online.put('x', Buffer.from('1'), { ifNew: true }), false);
+  fake.close();
+  assert.deepEqual(seen, [['PUT', '*']]);
 });
 
 test('files made to keep the reader busy are refused', async () => {
