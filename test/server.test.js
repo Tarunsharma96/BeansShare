@@ -567,7 +567,7 @@ test('the install page shows app details, also for builds saved without them', a
 
 test('the dashboard shows status and counts only visitors’ page views', async () => {
   const page = async () => (await admin('/admin')).text();
-  const NAMES = ['Total builds', 'Active builds', 'Expired builds', 'Downloads', 'Page views'];
+  const NAMES = ['Total builds', 'Active builds', 'Expired builds', 'Downloads'];
   const trends = async () => {
     const text = await page();
     return NAMES.map((name) => text.match(new RegExp(`aria-label="${name}, last 14 days: ([^"]*)"`))?.[1].split(', ').map(Number) ?? Array(14).fill(0));
@@ -587,10 +587,12 @@ test('the dashboard shows status and counts only visitors’ page views', async 
   await admin(`/b/${id}`);
   assert.equal(JSON.parse((await store.get(`meta/${id}.json`)).body).views, 2);
   assert.equal(JSON.parse((await store.get(`meta/${id}.json`)).body).views_on[Math.floor(Date.now() / 86400000)], 2);
-  await wentUp(1, 1, 0, 0, 2);
+  await wentUp(1, 1, 0, 0);
+  assert.doesNotMatch(await page(), /Page views/);
+  assert.match(await (await admin(`/admin/${id}`)).text(), /aria-label="Page views, last 14 days: (0, ){13}2"/);
   assert.equal(await expired(), before.expired);
   await get(`/b/${id}/download`);
-  await wentUp(1, 1, 0, 1, 2);
+  await wentUp(1, 1, 0, 1);
   assert.match(await page(), />Expires soon</);
   assert.match(await page(), /<tr data-platform="android" /);
   assert.match(await page(), /data-filter="android"/);
@@ -601,7 +603,7 @@ test('the dashboard shows status and counts only visitors’ page views', async 
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.match(await page(), />Expired</);
   assert.equal(await expired(), before.expired + 1);
-  await wentUp(1, 0, 1, 1, 2);
+  await wentUp(1, 0, 1, 1);
   await admin(`/admin/${id}/delete`, { method: 'POST' });
 });
 
