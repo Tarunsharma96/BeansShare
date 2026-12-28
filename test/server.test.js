@@ -13,6 +13,7 @@ import { drawIcon } from '../lib/drawable.js';
 import { parseBuild } from '../lib/parse.js';
 import { createDiskStore } from '../lib/store-disk.js';
 import { createR2Store } from '../lib/store-r2.js';
+import { placeName, withRegions } from '../lib/places.js';
 import { decodeVisit, deviceOf, encodeVisit, installer, placeOf } from '../lib/visits.js';
 import { startMailServer } from './mail-server.js';
 
@@ -273,13 +274,25 @@ test('names the device and place of a download', () => {
   assert.equal(device(undefined), 'other|Unknown device|');
 
   const place = placeOf({ 'x-vercel-ip-country': 'BR', 'x-vercel-ip-city': 'S%C3%A3o%20Paulo', 'x-vercel-ip-latitude': '-23.5475', 'x-vercel-ip-longitude': '-46.6361' });
-  assert.deepEqual(place, { country: 'BR', city: 'São Paulo', lat: -23.5, lon: -46.6 });
+  assert.deepEqual(place, { country: 'BR', region: '', city: 'São Paulo', lat: -23.5, lon: -46.6 });
   assert.equal(placeOf({}), null);
-  assert.deepEqual(placeOf({ 'x-vercel-ip-country': 'IN', 'x-vercel-ip-city': '%', 'x-vercel-ip-latitude': 'x' }), { country: 'IN', city: '', lat: null, lon: null });
+  assert.deepEqual(placeOf({ 'x-vercel-ip-country': 'IN', 'x-vercel-ip-city': '%', 'x-vercel-ip-latitude': 'x' }), { country: 'IN', region: '', city: '', lat: null, lon: null });
+  const named = (country, region, city) => placeName(placeOf({ 'x-vercel-ip-country': country, 'x-vercel-ip-country-region': region, 'x-vercel-ip-city': city }));
+  assert.equal(named('IN', 'UP', 'D%C4%81dri'), 'Dādri, Uttar Pradesh, India');
+  assert.equal(named('US', 'CA', 'San%20Francisco'), 'San Francisco, California, United States');
+  assert.equal(named('US', 'TX', ''), 'Texas, United States');
+  assert.equal(named('JP', '13', 'Tokyo'), 'Tokyo, Japan', 'a state without a known name is left out');
+  assert.equal(named('IN', '<b>', 'Noida'), 'Noida, India');
 
   const visit = { at: 1766570000000, platform: 'android', model: 'Pixel 8', os: 'Android 15', ...place };
   assert.deepEqual(decodeVisit(encodeVisit(visit)), visit);
-  assert.ok(encodeVisit({ ...visit, model: '东'.repeat(99), city: '东'.repeat(99) }).length < 250, 'fits in a file name');
+  const old = decodeVisit(Buffer.from(JSON.stringify([1, 'a', 'Pixel 8', '15', 'IN', 'Dādri', 28.6, 77.6])).toString('base64url')); // saved before states were
+  const dadri = { ...old, region: 'UP' };
+  assert.equal(decodeVisit(encodeVisit(dadri)).region, 'UP');
+  assert.equal(placeName(old), 'Dādri, India');
+  assert.deepEqual(withRegions([dadri, old]), [dadri, dadri], 'the same place isn’t listed twice');
+  assert.equal(withRegions([dadri, { ...old, lat: 20 }])[1].region, '', 'another town with the same name');
+  assert.ok(encodeVisit({ ...visit, region: 'ENG', model: '东'.repeat(99), city: '东'.repeat(99) }).length < 250, 'fits in a file name');
   assert.equal(decodeVisit('.DS_Store'), null);
 });
 

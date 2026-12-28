@@ -597,7 +597,7 @@ progress::-moz-progress-bar { background: var(--blue); }
 .globe canvas:active { cursor: grabbing; }
 .places { max-height: 325px; overflow-y: auto; }
 .places li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 12px 4px 0; border-top: 1px solid var(--line); }
-.places button, .places li > span { display: flex; align-items: center; justify-content: flex-start; gap: 10px; min-height: 40px; padding: 0 10px; font-size: 15px; font-weight: 500; color: var(--heading); text-align: left; background: none; border: 0; border-radius: 10px; }
+.places button, .places li > span { display: flex; align-items: center; justify-content: flex-start; gap: 10px; min-width: 0; min-height: 40px; padding: 6px 10px; font-size: 15px; font-weight: 500; line-height: 1.4; color: var(--heading); text-align: left; white-space: normal; background: none; border: 0; border-radius: 10px; }
 .places button:hover { background: var(--grey); }
 .places button[aria-pressed=true] { background: var(--tint); }
 .places .lucide { flex: none; width: 18px; height: 18px; color: #ea580c; }
