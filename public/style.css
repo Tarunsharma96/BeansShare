@@ -683,18 +683,15 @@ progress::-moz-progress-bar { background: var(--blue); }
 .table dt { flex: none; }
 .table dd { margin: 0; font-weight: 500; text-align: right; overflow-wrap: anywhere; }
 .tickets { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.tickets .button { max-width: 100%; height: auto; }
+.tickets .button { max-width: 100%; height: auto; padding-block: 8px; white-space: normal; text-align: left; }
 .tickets .button span:not(.sr) { min-width: 0; overflow-wrap: anywhere; }
 .ticket-rows { display: grid; gap: 8px; }
-.ticket-row { display: grid; grid-template-columns: 1fr minmax(0, 200px) 48px; gap: 8px; }
+.ticket-row { display: grid; grid-template-columns: 1fr 48px; gap: 8px; }
 .ticket-row input { min-width: 0; margin: 0; }
+.ticket-row a { justify-self: start; align-self: center; min-width: 0; padding: 4px 0; font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; color: var(--link); text-decoration: underline; text-underline-offset: 3px; }
+.ticket-row a:hover { color: var(--link-dark); }
 .ticket-row button { width: 48px; margin: 0; padding: 0; }
-.ticket-row:has([name=ticket_link]:placeholder-shown):has([name=ticket_name]:placeholder-shown) button { visibility: hidden; }
-@media (max-width: 560px) {
-  .ticket-row { grid-template-columns: 1fr 48px; }
-  .ticket-row [name=ticket_name] { grid-row: 2; grid-column: 1 / -1; }
-  .ticket-row + .ticket-row { padding-top: 12px; border-top: 1px solid var(--line); }
-}
+.ticket-row:has(:placeholder-shown) button { visibility: hidden; }
 #tickets-hint { max-width: none; font-size: 13px; }
 .notes { max-width: none; margin: 0; padding: 16px 20px; color: var(--heading); white-space: pre-wrap; overflow-wrap: anywhere; }
 .scan-me { padding: 24px 20px 20px; text-align: center; }

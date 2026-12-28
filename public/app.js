@@ -107,59 +107,121 @@ document.addEventListener('reset', (event) => {
   setTimeout(() => event.target.querySelectorAll('[data-shows]').forEach(showFields)); // once the form has its first values back
 });
 
-// Basecamp tickets: each has its own box, and Enter opens the next one.
-function addTicket(row) {
-  const rows = row.parentElement;
-  const empty = [...rows.children].find((each) => each !== row && !each.querySelector('input').value);
+// Basecamp tickets: Enter turns what's in a box into a link, and opens the next box.
+const ticketInput = (row) => row.querySelector('[name=ticket_link]');
+function checkTicket(row) {
+  const input = ticketInput(row);
+  input.setCustomValidity(input.validity.patternMismatch ? input.dataset.help : '');
+  return input.validity.valid;
+}
+/** Shows a ticket as a link once its address is right, or else as a box to type in. */
+function showTicket(row) {
+  const input = ticketInput(row);
+  const link = row.querySelector('a');
+  const address = input.value.trim();
+  const done = checkTicket(row) && address !== '';
+  if (done) {
+    link.href = /^https:/.test(address) ? address : `https://${address}`; // checkTicket allows only Basecamp
+    link.textContent = row.querySelector('[name=ticket_name]').value || address; // the title it was copied with
+  }
+  link.hidden = !done;
+  input.hidden = done;
+}
+function clearTicket(row) {
+  for (const input of row.querySelectorAll('input')) input.value = '';
+  showTicket(row);
+}
+/** The empty box after the others, which is added if there's room. */
+function nextTicket(rows) {
+  const empty = [...rows.children].find((row) => !ticketInput(row).value);
   if (empty || rows.children.length >= Number(rows.dataset.max)) return empty;
-  const next = row.cloneNode(true);
-  next.dataset.added = '';
-  for (const input of next.querySelectorAll('input')) {
+  const row = rows.lastElementChild.cloneNode(true);
+  for (const input of row.querySelectorAll('input')) {
     input.removeAttribute('id');
     input.removeAttribute('value');
-    input.value = '';
-    input.required = false;
   }
-  rows.append(next);
-  return next;
+  clearTicket(row);
+  rows.append(row);
+  return row;
 }
 document.addEventListener('keydown', (event) => {
   const row = event.target.closest?.('.ticket-row');
   if (event.key !== 'Enter' || event.isComposing || !row || event.target.tagName !== 'INPUT') return;
   event.preventDefault(); // it would send the whole form
-  const link = row.querySelector('input');
-  if (!link.value.trim()) link.focus();
-  else if (link.reportValidity()) addTicket(row)?.querySelector('input').focus();
+  const input = ticketInput(row);
+  checkTicket(row);
+  if (!input.reportValidity() || !input.value.trim()) return;
+  const next = nextTicket(row.parentElement);
+  showTicket(row);
+  (next ? ticketInput(next) : row.querySelector('a')).focus();
 });
 document.addEventListener('input', (event) => {
   const row = event.target.closest?.('.ticket-row');
-  if (row) row.querySelector('[name=ticket_link]').required = row.querySelector('[name=ticket_name]').value.trim() !== ''; // a name needs its link
+  if (row) checkTicket(row);
 });
-document.addEventListener('paste', (event) => {
-  const lines = event.target.name === 'ticket_link' ? event.clipboardData.getData('text').split(/\s+/).filter(Boolean) : [];
-  if (lines.length < 2) return;
-  event.preventDefault(); // several links at once get a box each
-  let row = event.target.closest('.ticket-row');
-  for (const line of lines) {
-    if (!row) break;
-    row.querySelector('input').value = line;
-    row = addTicket(row);
+document.addEventListener('change', (event) => {
+  if (event.target.name === 'ticket_link') showTicket(event.target.closest('.ticket-row')); // they left the box
+});
+/** The tickets in what was copied. A title copied from Basecamp can have its link behind it, in the HTML. */
+function copiedTickets(data, input) {
+  const isTicket = (text) => new RegExp(`^(?:${input.pattern})$`).test(text);
+  const tidy = (text) => text.replace(/\s+/g, ' ').trim().replace(/\s*[:,–-]$/, '');
+  const found = new Map(); // each ticket once
+  const add = (url, name) => found.has(url) || found.set(url, { url, name: isTicket(name) ? '' : name });
+  const page = new DOMParser().parseFromString(data.getData('text/html'), 'text/html'); // it isn't shown, and its scripts don't run
+  for (const link of page.querySelectorAll('a[href]')) {
+    const name = tidy(link.textContent);
+    if (name && isTicket(link.getAttribute('href'))) add(link.getAttribute('href').trim(), name);
   }
-  row?.querySelector('input').focus();
+  if (!found.size) {
+    for (const line of data.getData('text').split('\n')) {
+      const words = line.split(/\s+/).filter(Boolean);
+      const links = words.filter(isTicket);
+      for (const url of links) add(url, links.length === 1 ? tidy(words.filter((word) => word !== url).join(' ')) : '');
+    }
+  }
+  return [...found.values()];
+}
+document.addEventListener('paste', (event) => {
+  const input = event.target;
+  if (input.name !== 'ticket_link' || input.selectionEnd - input.selectionStart < input.value.length) return; // it's added to what's there
+  const text = event.clipboardData.getData('text').trim();
+  const tickets = copiedTickets(event.clipboardData, input);
+  if (tickets.length ? tickets.length === 1 && !tickets[0].name : !/\s/.test(text)) return; // one plain address or word goes in as usual
+  event.preventDefault();
+  const rows = input.closest('.ticket-rows');
+  let row = input.closest('.ticket-row');
+  if (!tickets.length) {
+    input.value = text.replace(/\s+/g, ' '); // only a title, so ask for its link
+    checkTicket(row);
+    input.reportValidity();
+    return input.select(); // ready to paste over
+  }
+  for (const { url, name } of tickets) {
+    if (!row) break;
+    ticketInput(row).value = url;
+    row.querySelector('[name=ticket_name]').value = name;
+    showTicket(row);
+    row = nextTicket(rows);
+  }
+  if (row) ticketInput(row).focus();
 });
 document.addEventListener('click', (event) => {
   const row = event.target.closest('[data-remove-ticket]')?.closest('.ticket-row');
   if (!row) return;
   const rows = row.parentElement;
   if (rows.children.length > 1) row.remove();
-  else for (const input of row.querySelectorAll('input')) Object.assign(input, { value: '', required: false });
-  addTicket(rows.lastElementChild);
-  rows.querySelector('input').id = 'ticket'; // what the label points to
-  rows.lastElementChild.querySelector('input').focus();
+  else clearTicket(row);
+  const next = nextTicket(rows);
+  ticketInput(rows.firstElementChild).id = 'ticket'; // what the label points to
+  if (next) ticketInput(next).focus();
 });
 document.addEventListener('reset', (event) => {
-  event.target.querySelectorAll('.ticket-row[data-added]').forEach((row) => row.remove());
-  event.target.querySelectorAll('.ticket-row input').forEach((input) => (input.required = false));
+  const [first, ...others] = event.target.querySelectorAll('.ticket-row'); // only the upload form is reset, and it starts empty
+  if (!first) return;
+  others.forEach((row) => row.remove());
+  ticketInput(first).id = 'ticket';
+  setTimeout(() => clearTicket(first)); // once the form has its first values back
 });
 
 // Shows or hides the form a button controls, ready to type in.

@@ -1066,6 +1066,8 @@ test('the admin can link a build to its Basecamp tickets', async () => {
   await save(id, [ticket, '', '3.basecamp.com/9/cards/7?a=1&b="2"', ticket, ''], [' Login  <bug> ']);
   assert.deepEqual(await buttons(id), [['Login &lt;bug&gt;', ticket], ['Ticket 2', 'https://3.basecamp.com/9/cards/7?a=1&amp;b=%222%22']], 'one twice is kept once');
   const boxes = [...(await pages(id))[1].matchAll(/name="ticket_(?:link|name)"[^>]* value="([^"]*)"/g)].map((m) => m[1]);
+  const row = (await pages(id))[1].split('class="ticket-row"')[1];
+  assert.ok(row.includes(`<a href="${ticket}" target="_blank" rel="noopener noreferrer">Login &lt;bug&gt;</a>`), 'a saved one is a link');
   assert.deepEqual(boxes, [ticket, 'Login &lt;bug&gt;', 'https://3.basecamp.com/9/cards/7?a=1&amp;b=%222%22', '', '', ''], 'ready to edit, with an empty box');
 
   // Testers open them, so they can only lead to Basecamp.
