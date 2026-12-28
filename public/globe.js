@@ -59,6 +59,11 @@
     return { button, lon, lat, at: vector(lon, lat), radius: 3.5 + Math.min(4, Math.log2(Number(button.dataset.count))) };
   });
 
+  const COLORS = {
+    light: { glow: '147 197 253', glowStrength: '45%', sea: ['#f7fbff', '#d9e9ff', '#a8caf9'], land: '#2563eb', pin: '#ea580c', chosen: '#be123c' },
+    dark: { glow: '96 165 250', glowStrength: '55%', sea: ['#2b55b8', '#172f6e', '#0b1739'], land: '#a9ccff', pin: '#fb923c', chosen: '#fde047' },
+  };
+
   const still = matchMedia('(prefers-reduced-motion: reduce)');
   const context = canvas.getContext('2d');
   let lon = pins[0]?.lon ?? 78;
@@ -70,6 +75,7 @@
   let last = 0;
 
   function draw(now) {
+    const colors = COLORS[document.documentElement.dataset.theme] ?? COLORS.light;
     const size = canvas.clientWidth;
     const scale = Math.min(2, devicePixelRatio || 1);
     if (canvas.width !== Math.round(size * scale)) canvas.width = canvas.height = Math.round(size * scale);
@@ -79,15 +85,15 @@
     const radius = size * 0.44;
 
     const glow = context.createRadialGradient(middle, middle, radius * 0.96, middle, middle, size / 2);
-    glow.addColorStop(0, 'rgb(96 165 250 / 55%)');
-    glow.addColorStop(1, 'rgb(96 165 250 / 0%)');
+    glow.addColorStop(0, `rgb(${colors.glow} / ${colors.glowStrength})`);
+    glow.addColorStop(1, `rgb(${colors.glow} / 0%)`);
     context.fillStyle = glow;
     context.fillRect(0, 0, size, size);
 
     const sea = context.createRadialGradient(middle - radius * 0.4, middle - radius * 0.45, radius * 0.1, middle, middle, radius);
-    sea.addColorStop(0, '#2b55b8');
-    sea.addColorStop(0.55, '#172f6e');
-    sea.addColorStop(1, '#0b1739');
+    sea.addColorStop(0, colors.sea[0]);
+    sea.addColorStop(0.55, colors.sea[1]);
+    sea.addColorStop(1, colors.sea[2]);
     context.fillStyle = sea;
     context.beginPath();
     context.arc(middle, middle, radius, 0, 7);
@@ -101,7 +107,7 @@
     };
 
     const dot = Math.max(0.9, size / 330);
-    context.fillStyle = '#a9ccff';
+    context.fillStyle = colors.land;
     for (const place of dots) {
       const [x, y, depth] = turn(place);
       if (depth <= 0.02) continue;
@@ -116,7 +122,7 @@
       if (depth <= 0.03) continue;
       const pulse = still.matches ? 0.4 : (now / 1800 + i * 0.37) % 1;
       const active = pin === chosen;
-      context.fillStyle = context.strokeStyle = active ? '#fde047' : '#fb923c';
+      context.fillStyle = context.strokeStyle = active ? colors.chosen : colors.pin;
       context.globalAlpha = (1 - pulse) * 0.8 * depth;
       context.lineWidth = 1.5;
       context.beginPath();
