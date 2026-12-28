@@ -107,6 +107,20 @@ document.addEventListener('reset', (event) => {
   setTimeout(() => event.target.querySelectorAll('[data-shows]').forEach(showFields)); // once the form has its first values back
 });
 
+// A box that takes one thing on each line says which rule a line breaks.
+function checkLines(box) {
+  const { line, lineHelp, maxLines, maxHelp } = box.dataset;
+  const lines = box.value.split('\n').map((text) => text.trim()).filter(Boolean);
+  const rule = new RegExp(line, 'i');
+  box.setCustomValidity(lines.length > Number(maxLines) ? maxHelp : lines.every((text) => rule.test(text)) ? '' : lineHelp);
+}
+document.addEventListener('input', (event) => {
+  if (event.target.dataset.line) checkLines(event.target);
+});
+document.addEventListener('reset', (event) => {
+  setTimeout(() => event.target.querySelectorAll('[data-line]').forEach(checkLines));
+});
+
 // Shows or hides the form a button controls, ready to type in.
 document.addEventListener('click', (event) => {
   const button = event.target.closest('[data-toggle]');

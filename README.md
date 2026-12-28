@@ -17,6 +17,7 @@ For the admin:
 
 - A list of all builds, with search, sorting, filters by platform and label, and download counts
 - Labels for bugs, features, improvements, client builds, and your own
+- Links to each build's Basecamp tickets, which testers see as buttons
 - Version history for each app, with a permanent link and QR code that always open the newest version
 - Downloads of each build by device model, system version and approximate place, with a globe (places only on Vercel)
 - A bell that shows builds uploaded without logging in, until an admin opens them

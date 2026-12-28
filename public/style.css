@@ -682,6 +682,10 @@ progress::-moz-progress-bar { background: var(--blue); }
 .table div + div { border-top: 1px solid var(--line); }
 .table dt { flex: none; }
 .table dd { margin: 0; font-weight: 500; text-align: right; overflow-wrap: anywhere; }
+.tickets { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.tickets .button { max-width: 100%; height: auto; }
+.tickets .button span:not(.sr) { min-width: 0; overflow-wrap: anywhere; }
+#tickets-hint { max-width: none; font-size: 13px; }
 .notes { max-width: none; margin: 0; padding: 16px 20px; color: var(--heading); white-space: pre-wrap; overflow-wrap: anywhere; }
 .scan-me { padding: 24px 20px 20px; text-align: center; }
 .scan-me p { margin: 12px auto 0; font-size: 14px; }

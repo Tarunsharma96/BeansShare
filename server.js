@@ -9,6 +9,7 @@ import * as builds from './lib/builds.js';
 import { config, lanAddress } from './lib/config.js';
 import { readLabels } from './lib/labels.js';
 import { BuildError } from './lib/parse.js';
+import { readTickets } from './lib/tickets.js';
 import * as emails from './lib/emails.js';
 import { homePage } from './lib/home.js';
 import { installPage } from './lib/install.js';
@@ -269,7 +270,7 @@ app.post('/api/uploads/:id/finish', express.json({ limit: '50kb' }), async (req,
   const admin = auth.isAdmin(req);
   let build;
   try {
-    build = await builds.finishUpload(id, { ...linkSettings(req.body, { maxDays: admin ? undefined : config.visitorLinkDays }), ...(admin && readLabels(req.body)) });
+    build = await builds.finishUpload(id, { ...linkSettings(req.body, { maxDays: admin ? undefined : config.visitorLinkDays }), ...(admin && { ...readLabels(req.body), tickets: readTickets(req.body) }) });
   } catch (err) {
     if (!admin) auth.recordFailure(`upload|${auth.visitorId(req)}`);
     throw err;
@@ -353,7 +354,7 @@ app.get('/admin/:id', requireAdmin, loadBuild, async (req, res) => {
 });
 
 app.post('/admin/:id', requireAdmin, loadBuild, form, async (req, res) => {
-  await builds.saveSettings(req.build.id, { ...linkSettings(req.body, { build: req.build }), ...readLabels(req.body) });
+  await builds.saveSettings(req.build.id, { ...linkSettings(req.body, { build: req.build }), ...readLabels(req.body), tickets: readTickets(req.body) });
   res.redirect(`/admin/${req.build.id}?saved`);
 });
 
