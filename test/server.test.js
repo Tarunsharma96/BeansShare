@@ -1052,33 +1052,40 @@ test('the admin can link a build to its Basecamp tickets', async () => {
     assert.deepEqual(theirs, ours, 'testers and the admin see the same');
     return theirs;
   };
-  const save = (id, tickets, more) => admin(`/admin/${id}`, post({ tickets, expires: 'keep', ...more }));
-  assert.doesNotMatch(await (await call('/')).text(), /name="tickets"/, 'visitors can’t add any');
-  assert.match(await (await admin('/')).text(), /name="tickets"/);
+  const fields = (links, names = []) => ({ ticket_link: links, ticket_name: links.map((_, i) => names[i] ?? '') });
+  const save = (id, links, names, more = {}) => {
+    const body = new URLSearchParams({ expires: 'keep', ...more });
+    for (const [key, values] of Object.entries(fields(links, names))) for (const value of values) body.append(key, value);
+    return admin(`/admin/${id}`, { method: 'POST', body });
+  };
+  assert.doesNotMatch(await (await call('/')).text(), /name="ticket_link"/, 'visitors can’t add any');
+  assert.match(await (await admin('/')).text(), /name="ticket_link"/);
 
-  const id = await share({ tickets: ` ${ticket} \n` });
+  const id = await share(fields([` ${ticket} `, '']));
   assert.deepEqual(await buttons(id), [['View ticket', ticket]]);
-  await save(id, `Login <bug>: ${ticket}\r\n\r\n3.basecamp.com/9/cards/7?a=1&b="2"\r\n${ticket}`);
+  await save(id, [ticket, '', '3.basecamp.com/9/cards/7?a=1&b="2"', ticket, ''], [' Login  <bug> ']);
   assert.deepEqual(await buttons(id), [['Login &lt;bug&gt;', ticket], ['Ticket 2', 'https://3.basecamp.com/9/cards/7?a=1&amp;b=%222%22']], 'one twice is kept once');
-  assert.ok((await pages(id))[1].includes(`>Login &lt;bug&gt; ${ticket}\nhttps://3.basecamp.com/9/cards/7`), 'ready to edit');
+  const boxes = [...(await pages(id))[1].matchAll(/name="ticket_(?:link|name)"[^>]* value="([^"]*)"/g)].map((m) => m[1]);
+  assert.deepEqual(boxes, [ticket, 'Login &lt;bug&gt;', 'https://3.basecamp.com/9/cards/7?a=1&amp;b=%222%22', '', '', ''], 'ready to edit, with an empty box');
 
   // Testers open them, so they can only lead to Basecamp.
   const refused = ['javascript:alert(1)//basecamp.com/x', 'http://3.basecamp.com/1', 'https://evil.example/basecamp.com/1', 'https://notbasecamp.com/1', 'https://basecamp.com.evil.example/1', 'https://basecamp.com@evil.example/1', 'https://a:b@basecamp.com/1', 'https://basecamp.com', `${ticket}${'x'.repeat(500)}`, 'the login bug', `${ticket} ${ticket}/2`, `${ticket},${ticket}/2`];
-  for (const wrong of refused) assert.equal((await save(id, `${ticket}\n${wrong}`)).status, 422, wrong);
-  const many = (count) => Array.from({ length: count }, (_, i) => `${ticket}${i}`).join('\n');
+  for (const wrong of refused) assert.equal((await save(id, [ticket, wrong])).status, 422, wrong);
+  assert.equal((await save(id, [''], ['No link'])).status, 422);
+  const many = (count) => Array.from({ length: count }, (_, i) => `${ticket}${i}`);
   assert.equal((await save(id, many(11))).status, 422);
   assert.equal((await buttons(id)).length, 2, 'the saved ones are kept');
   await save(id, many(10));
   assert.equal((await buttons(id)).length, 10);
 
   // They stay behind the password.
-  await save(id, ticket, { password: 'maps1' });
+  await save(id, [ticket], [], { password: 'maps1' });
   assert.doesNotMatch((await pages(id))[0], /basecamp/i);
-  await save(id, '', { remove_password: '1' });
+  await save(id, [''], [], { remove_password: '1' });
   assert.deepEqual(await buttons(id), []);
 
   // A visitor's are ignored.
-  const theirs = await share({ tickets: ticket }, call);
+  const theirs = await share(fields([ticket]), call);
   assert.deepEqual(await buttons(theirs), []);
   for (const each of [id, theirs]) await admin(`/admin/${each}/delete`, { method: 'POST' });
 });

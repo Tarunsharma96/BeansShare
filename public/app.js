@@ -107,18 +107,59 @@ document.addEventListener('reset', (event) => {
   setTimeout(() => event.target.querySelectorAll('[data-shows]').forEach(showFields)); // once the form has its first values back
 });
 
-// A box that takes one thing on each line says which rule a line breaks.
-function checkLines(box) {
-  const { line, lineHelp, maxLines, maxHelp } = box.dataset;
-  const lines = box.value.split('\n').map((text) => text.trim()).filter(Boolean);
-  const rule = new RegExp(line, 'i');
-  box.setCustomValidity(lines.length > Number(maxLines) ? maxHelp : lines.every((text) => rule.test(text)) ? '' : lineHelp);
+// Basecamp tickets: each has its own box, and Enter opens the next one.
+function addTicket(row) {
+  const rows = row.parentElement;
+  const empty = [...rows.children].find((each) => each !== row && !each.querySelector('input').value);
+  if (empty || rows.children.length >= Number(rows.dataset.max)) return empty;
+  const next = row.cloneNode(true);
+  next.dataset.added = '';
+  for (const input of next.querySelectorAll('input')) {
+    input.removeAttribute('id');
+    input.removeAttribute('value');
+    input.value = '';
+    input.required = false;
+  }
+  rows.append(next);
+  return next;
 }
+document.addEventListener('keydown', (event) => {
+  const row = event.target.closest?.('.ticket-row');
+  if (event.key !== 'Enter' || event.isComposing || !row || event.target.tagName !== 'INPUT') return;
+  event.preventDefault(); // it would send the whole form
+  const link = row.querySelector('input');
+  if (!link.value.trim()) link.focus();
+  else if (link.reportValidity()) addTicket(row)?.querySelector('input').focus();
+});
 document.addEventListener('input', (event) => {
-  if (event.target.dataset.line) checkLines(event.target);
+  const row = event.target.closest?.('.ticket-row');
+  if (row) row.querySelector('[name=ticket_link]').required = row.querySelector('[name=ticket_name]').value.trim() !== ''; // a name needs its link
+});
+document.addEventListener('paste', (event) => {
+  const lines = event.target.name === 'ticket_link' ? event.clipboardData.getData('text').split(/\s+/).filter(Boolean) : [];
+  if (lines.length < 2) return;
+  event.preventDefault(); // several links at once get a box each
+  let row = event.target.closest('.ticket-row');
+  for (const line of lines) {
+    if (!row) break;
+    row.querySelector('input').value = line;
+    row = addTicket(row);
+  }
+  row?.querySelector('input').focus();
+});
+document.addEventListener('click', (event) => {
+  const row = event.target.closest('[data-remove-ticket]')?.closest('.ticket-row');
+  if (!row) return;
+  const rows = row.parentElement;
+  if (rows.children.length > 1) row.remove();
+  else for (const input of row.querySelectorAll('input')) Object.assign(input, { value: '', required: false });
+  addTicket(rows.lastElementChild);
+  rows.querySelector('input').id = 'ticket'; // what the label points to
+  rows.lastElementChild.querySelector('input').focus();
 });
 document.addEventListener('reset', (event) => {
-  setTimeout(() => event.target.querySelectorAll('[data-line]').forEach(checkLines));
+  event.target.querySelectorAll('.ticket-row[data-added]').forEach((row) => row.remove());
+  event.target.querySelectorAll('.ticket-row input').forEach((input) => (input.required = false));
 });
 
 // Shows or hides the form a button controls, ready to type in.

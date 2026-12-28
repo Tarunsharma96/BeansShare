@@ -234,7 +234,7 @@ if (box) {
 
   const upload = async () => {
     const fields = new FormData(form);
-    const settings = { ...Object.fromEntries(fields), teams: fields.getAll('teams') };
+    const settings = { ...Object.fromEntries(fields), teams: fields.getAll('teams'), ticket_link: fields.getAll('ticket_link'), ticket_name: fields.getAll('ticket_name') };
     const abort = new AbortController();
     running = abort;
     progress(0);
