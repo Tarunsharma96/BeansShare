@@ -111,13 +111,13 @@ app.get('/builds/:id', (req, res) => res.redirect(`/admin/${encodeURIComponent(r
 
 app.get('/admin', async (req, res) => {
   if (!auth.isAdmin(req)) return res.send(views.loginPage());
-  const [list, pending, teams] = await Promise.all([builds.listBuilds(), builds.pendingBytes(), teamChoices(req)]);
+  const [list, pending, teams, visits] = await Promise.all([builds.listBuilds(), builds.pendingBytes(), teamChoices(req), builds.listAllVisits()]);
   const apps = await builds.listApps(list);
   const history = (build) => {
     const app = builds.appOf(build, apps);
     return app && { id: app.id, count: list.filter((other) => builds.appOf(other, apps) === app).length };
   };
-  res.send(views.dashboardPage(list, { teams, history, maxBytes: config.maxUploadBytes, keepDays: config.keepDays, base: baseUrl(req), deleted: Number(req.query.deleted) || 0, pending, maxStorage: config.maxStorageBytes, bucket: config.r2 && config.r2.bucket }));
+  res.send(views.dashboardPage(list, { teams, history, visits, maxBytes: config.maxUploadBytes, keepDays: config.keepDays, base: baseUrl(req), deleted: Number(req.query.deleted) || 0, pending, maxStorage: config.maxStorageBytes, bucket: config.r2 && config.r2.bucket }));
 });
 
 app.use('/admin/notifications', (req, res, next) => {
@@ -128,10 +128,16 @@ app.use('/admin/notifications', (req, res, next) => {
 app.get('/admin/notifications', async (req, res) => res.send(noticeList(await builds.listUnread())));
 app.get('/admin/notifications/count', async (req, res) => res.json({ unread: await builds.countUnread() }));
 
-// `only` comes from a row's own button, which ignores the ticked boxes.
+// `only` comes from a row's own button, which ignores the ticked boxes. With `expired`, builds whose link was
+// turned back on since the page loaded are left alone.
 app.post('/admin/delete', requireAdmin, form, async (req, res) => {
-  const { only, id, app } = req.body ?? {};
-  const count = await builds.deleteBuilds([only ?? id ?? []].flat());
+  const { only, id, app, expired } = req.body ?? {};
+  let ids = [only ?? id ?? []].flat();
+  if (expired) {
+    const found = (await Promise.all(ids.map(builds.getBuild))).filter(Boolean);
+    ids = found.filter((build) => !views.timeLeft(build, config.keepDays)).map((build) => build.id);
+  }
+  const count = await builds.deleteBuilds(ids);
   res.redirect(`/admin${app ? `/apps/${encodeURIComponent(app)}` : ''}?deleted=${count}`);
 });
 

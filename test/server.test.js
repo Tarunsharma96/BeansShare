@@ -300,7 +300,7 @@ test('the admin sees which devices downloaded a build', async () => {
   const html = await (await admin(`/admin/${id}`)).text();
   assert.match(html, /<strong>iPhone 14 Pro Max<\/strong><span>iOS 17\.5\.1</);
   assert.match(html, /<strong>Windows computer<\/strong>/);
-  assert.match(html, /<dt>Downloads<\/dt><dd>2</);
+  assert.match(html, /<dt>Downloads<\/dt><dd class="value">2</);
   assert.doesNotMatch(html, /Paris|<b>Windows/);
   assert.equal((await call(`/admin/${id}`)).status, 302, 'only the admin');
   assert.equal((await store.list(`downloads/${id}/`)).length, 2);
@@ -566,12 +566,31 @@ test('the install page shows app details, also for builds saved without them', a
 });
 
 test('the dashboard shows status and counts only visitors’ page views', async () => {
+  const page = async () => (await admin('/admin')).text();
+  const NAMES = ['Total builds', 'Active builds', 'Expired builds', 'Downloads', 'Page views'];
+  const trends = async () => {
+    const text = await page();
+    return NAMES.map((name) => text.match(new RegExp(`aria-label="${name}, last 14 days: ([^"]*)"`))?.[1].split(', ').map(Number) ?? Array(14).fill(0));
+  };
+  const expired = async () => Number((await page()).match(/data-filter="expired"(?:(?!<\/button>)[\s\S])*Expired <span>(\d+)</)?.[1] ?? 0);
+  const before = await trends(); // builds from earlier tests
+  before.expired = await expired();
+  /** Checks how much today's numbers went up. The days before must be the same. */
+  const wentUp = async (...by) => {
+    const now = await trends();
+    assert.deepEqual(now.map((days, i) => days.at(-1) - before[i].at(-1)), by);
+    assert.deepEqual(now.map((days) => days.slice(0, -1)), before.map((days) => days.slice(0, -1)));
+  };
   const { id } = await (await upload('app.apk', undefined, undefined, { expires: '1' })).json();
   await call(`/b/${id}`);
   await call(`/b/${id}`);
   await admin(`/b/${id}`);
   assert.equal(JSON.parse((await store.get(`meta/${id}.json`)).body).views, 2);
-  const page = async () => (await admin('/admin')).text();
+  assert.equal(JSON.parse((await store.get(`meta/${id}.json`)).body).views_on[Math.floor(Date.now() / 86400000)], 2);
+  await wentUp(1, 1, 0, 0, 2);
+  assert.equal(await expired(), before.expired);
+  await get(`/b/${id}/download`);
+  await wentUp(1, 1, 0, 1, 2);
   assert.match(await page(), />Expires soon</);
   assert.match(await page(), /<tr data-platform="android" /);
   assert.match(await page(), /data-filter="android"/);
@@ -581,6 +600,8 @@ test('the dashboard shows status and counts only visitors’ page views', async 
   await admin(`/admin/${id}`, post({ expires: '0.00000001' }));
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.match(await page(), />Expired</);
+  assert.equal(await expired(), before.expired + 1);
+  await wentUp(1, 0, 1, 1, 2);
   await admin(`/admin/${id}/delete`, { method: 'POST' });
 });
 
@@ -717,6 +738,20 @@ test('the admin can delete one build or several at once', async () => {
   assert.equal((await remove([])).headers.get('location'), '/admin?deleted=0');
   assert.match(await (await admin('/admin?deleted=2')).text(), /2 builds deleted/);
   await remove([['only', d]]);
+
+  const dashboard = async () => (await admin('/admin')).text();
+  assert.doesNotMatch(await dashboard(), /class="cleanup"/, 'nothing has expired');
+  const [old, renewed, active] = [await add(), await add(), await add()];
+  for (const id of [old, renewed]) await admin(`/admin/${id}`, post({ expires: '0.00000001' }));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const banner = (await dashboard()).match(/<form class="cleanup"[\s\S]*?<\/form>/)[0];
+  assert.match(banner, /2 expired builds are using/);
+  const ids = [...banner.matchAll(/name="id" value="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(ids.sort(), [old, renewed].sort());
+  await admin(`/admin/${renewed}`, post({ expires: '1' })); // in another tab
+  assert.equal((await remove([['expired', '1'], ...ids.map((id) => ['id', id])])).headers.get('location'), '/admin?deleted=1');
+  assert.deepEqual(await Promise.all([old, renewed, active].map(exists)), [false, true, true]);
+  await remove([['id', renewed], ['id', active]]);
 });
 
 test('new links are emailed to the teams the admin chooses', async () => {
@@ -861,12 +896,11 @@ test('large files arrive whole, and are refused once storage is full', async () 
   const copy = Buffer.from(await (await get(`/b/${id}/download`)).arrayBuffer());
   assert.ok(copy.equals(fixed));
   const dashboard = async () => (await admin('/admin')).text();
-  assert.match(await dashboard(), /<strong>[\d.]+ MB left<\/strong>/);
-  assert.match(await dashboard(), /[\d.]+ MB used \(\d+%\)<\/span><span>Storage limit: <b>41 MB</);
-  assert.match(await dashboard(), /class="storage card yellow"/);
+  assert.match(await dashboard(), /<dd class="value">[\d.]+ <small>MB<\/small><\/dd>\s*<dd class="about">[\d.]+ MB left of 41 MB</);
+  assert.match(await dashboard(), /class="card stat storage yellow"/);
   const started = await (await admin('/api/uploads', sendJson({ filename: 'c.apk', size: 17 * 1024 * 1024 }))).json();
-  assert.match(await dashboard(), /Includes 17 MB for unfinished uploads\.<\/p>\s*<p>Delete builds/);
-  assert.match(await dashboard(), /class="storage card red"/);
+  assert.match(await dashboard(), /title="Includes 17 MB for unfinished uploads"/);
+  assert.match(await dashboard(), /class="card stat storage red"/);
   await admin(`/api/uploads/${started.id}`, { method: 'DELETE' });
   const full = await admin('/api/uploads', sendJson({ filename: 'b.apk', size: 20 * 1024 * 1024 }));
   assert.match((await full.json()).error, /Storage is full/);

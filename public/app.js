@@ -137,9 +137,11 @@ document.addEventListener('click', (event) => {
 if (document.querySelector('#deleted')) history.replaceState(null, '', location.pathname);
 
 // What's chosen above the list, kept when an upload refreshes it.
-let platform = '';
+let chosen = ''; // android, ios or expired
 let label = '';
 let sort = 'newest';
+
+const inChip = (row) => (chosen === 'expired' ? row.dataset.ends <= Date.now() : !chosen || row.dataset.platform === chosen);
 
 // Expired links go last when sorting by what ends soonest.
 const endsAt = (row) => (row.dataset.ends > Date.now() ? Number(row.dataset.ends) : Infinity);
@@ -164,11 +166,11 @@ function filterBuilds() {
   document.querySelector('#sort').value = sort;
   let shown = 0;
   for (const row of document.querySelectorAll('.builds tbody tr')) {
-    row.hidden = !row.textContent.toLowerCase().includes(query) || (platform !== '' && row.dataset.platform !== platform) || (label !== '' && ![`type:${row.dataset.type}`, `client:${row.dataset.client}`].includes(label));
+    row.hidden = !row.textContent.toLowerCase().includes(query) || !inChip(row) || (label !== '' && ![`type:${row.dataset.type}`, `client:${row.dataset.client}`].includes(label));
     if (!row.hidden) shown++;
     else row.querySelector('[name=id]').checked = false; // never delete what can't be seen
   }
-  for (const chip of document.querySelectorAll('[data-filter]')) chip.setAttribute('aria-pressed', chip.dataset.filter === platform);
+  for (const chip of document.querySelectorAll('[data-filter]')) chip.setAttribute('aria-pressed', chip.dataset.filter === chosen);
   updatePicked();
   document.querySelector('#builds-form').hidden = shown === 0;
   document.querySelector('#no-match').hidden = shown > 0;
@@ -196,6 +198,18 @@ document.addEventListener('click', (event) => {
 document.addEventListener('click', (event) => {
   const chip = event.target.closest('[data-filter]');
   if (!chip) return;
-  platform = chip.dataset.filter;
+  chosen = chip.dataset.filter;
   filterBuilds();
+});
+
+// Shows every expired build, whatever was chosen before.
+document.addEventListener('click', (event) => {
+  if (!event.target.closest('[data-review]')) return;
+  chosen = 'expired';
+  label = '';
+  document.querySelector('#search').value = '';
+  filterBuilds();
+  const chip = document.querySelector('[data-filter=expired]');
+  chip.focus({ preventScroll: true });
+  chip.scrollIntoView({ block: 'start' });
 });
