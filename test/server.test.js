@@ -63,7 +63,7 @@ before(async () => {
   mail = await startMailServer();
   server = spawn(process.execPath, ['server.js'], {
     cwd: path.join(import.meta.dirname, '..'),
-    env: { ...process.env, PORT: port, DATA_DIR: dataDir, ADMIN_PASSWORD: 'test-only', CRON_SECRET: 'test-cron', PUBLIC_URL: 'https://builds.example.com', MAX_UPLOAD_MB: '25', MAX_STORAGE_GB: '0.04',
+    env: { ...process.env, PORT: port, DATA_DIR: dataDir, ADMIN_PASSWORD: 'test-only', CRON_SECRET: 'test-cron', PUBLIC_URL: 'https://builds.example.com', MAX_UPLOAD_MB: '25', VISITOR_MAX_UPLOAD_MB: '10', VISITOR_LINK_DAYS: '5', MAX_STORAGE_GB: '0.04',
       // Always the pretend server, whatever account .env has.
       SMTP_HOST: '127.0.0.1', SMTP_PORT: mail.port, SMTP_USER: 'builds@example.com', SMTP_PASSWORD: 'mail-test', MAIL_FROM: 'builds@example.com' },
     stdio: ['ignore', 'pipe', 'inherit'],
@@ -192,10 +192,25 @@ test('visitors get their own ready screen, with when the link ends', async () =>
   assert.doesNotMatch(adminPage, /Your app is ready|Email testers/);
 
   const DAY = 24 * 60 * 60 * 1000;
-  for (const [expires, days] of [['3', 3], ['', 14]]) {
+  for (const [expires, days] of [['3', 3], ['5', 5], ['14', 5], ['', 5], ['x', 5]]) {
     const { id, ends } = await (await upload('app.apk', undefined, undefined, { expires }, call)).json();
     assert.ok(Math.abs(ends - Date.now() - days * DAY) < 60000);
     await admin(`/admin/${id}/delete`, { method: 'POST' });
+  }
+});
+
+test('visitors can upload smaller files than the admin', async () => {
+  const MB = 1024 * 1024;
+  const start = (send, size) => send('/api/uploads', sendJson({ filename: 'app.apk', size }));
+  const refused = await start(call, 10 * MB + 1);
+  assert.equal(refused.status, 422);
+  assert.match((await refused.json()).error, /over the 10 MB limit/);
+  assert.match(await (await call('/')).text(), new RegExp(`data-max="${10 * MB}"`));
+  assert.match(await (await admin('/')).text(), new RegExp(`data-max="${25 * MB}"`));
+  for (const [send, size] of [[call, 10 * MB], [admin, 10 * MB + 1]]) {
+    const started = await start(send, size);
+    assert.equal(started.status, 201);
+    await send(`/api/uploads/${(await started.json()).id}`, { method: 'DELETE' });
   }
 });
 
@@ -509,12 +524,12 @@ test('uploads, shares and downloads an APK', async () => {
 
 test('a password locks every part of a build, and iOS can still install once unlocked', async () => {
   const { id } = await (await upload('app.ipa')).json();
-  await admin(`/admin/${id}`, post({ password: 'open sesame', notes: '<script>alert(1)</script>' }));
+  await admin(`/admin/${id}`, post({ password: 'sesame', notes: '<script>alert(1)</script>' }));
   for (const part of ['', '/download', '/icon', '/manifest.plist', '/qr.svg', '/download?t=1.x']) {
     assert.equal((await call(`/b/${id}${part}`)).status, 401, part);
   }
   assert.equal((await call(`/b/${id}/unlock`, post({ password: 'nope' }))).status, 401);
-  const unlocked = cookieOf(await call(`/b/${id}/unlock`, post({ password: 'open sesame' })));
+  const unlocked = cookieOf(await call(`/b/${id}/unlock`, post({ password: 'sesame' })));
   const html = await (await call(`/b/${id}`, { headers: { cookie: unlocked } })).text();
   assert.doesNotMatch(html, /<script>alert/);
 
@@ -534,34 +549,30 @@ test('a password locks every part of a build, and iOS can still install once unl
 });
 
 test('notes, expiry and password can be set before the link exists', async () => {
-  const { id } = await (await upload('app.apk', undefined, undefined, { notes: ' Try the <new> map ', expires: '3', password: 'open sesame' })).json();
+  const { id } = await (await upload('app.apk', undefined, undefined, { notes: ' Try the <new> map ', expires: '3', password: 'sesame' })).json();
   assert.equal((await call(`/b/${id}`)).status, 401, 'locked from the start');
-  const unlocked = cookieOf(await call(`/b/${id}/unlock`, post({ password: 'open sesame' })));
+  const unlocked = cookieOf(await call(`/b/${id}/unlock`, post({ password: 'sesame' })));
   assert.match(await (await call(`/b/${id}`, { headers: { cookie: unlocked } })).text(), />Try the &lt;new&gt; map</);
   const saved = JSON.parse((await store.get(`meta/${id}.json`)).body);
   assert.ok(Math.abs(saved.expires_at - Date.now() - 3 * 24 * 60 * 60 * 1000) < 60_000);
-  assert.ok(!JSON.stringify(saved).includes('open sesame'));
+  assert.ok(!JSON.stringify(saved).includes('sesame'));
   await admin(`/admin/${id}/delete`, { method: 'POST' });
 });
 
-test('new links default to 3 days, and existing builds keep their expiry', async () => {
-  const selected = /<option value="3" selected>/;
-  assert.match(await (await call('/')).text(), selected);
-  const { id } = await (await upload('app.apk')).json();
-  const page = await (await admin(`/admin/${id}`)).text();
-  assert.match(page, /<option value="3">/);
-  assert.doesNotMatch(page, selected);
-  await admin(`/admin/${id}/delete`, { method: 'POST' });
-});
-
-test('link passwords can have up to 20 characters', async () => {
-  const long = await upload('app.apk', undefined, undefined, { password: 'x'.repeat(21) });
+test('link passwords can have up to 8 characters', async () => {
+  const long = await upload('app.apk', undefined, undefined, { password: 'x'.repeat(9) });
   assert.equal(long.status, 422);
-  assert.match((await long.json()).error, /up to 20 characters/);
-  const { id } = await (await upload('app.apk', undefined, undefined, { password: 'x'.repeat(20) })).json();
-  assert.equal((await call(`/b/${id}/unlock`, post({ password: 'x'.repeat(20) }))).status, 302);
-  assert.equal((await admin(`/admin/${id}`, post({ password: 'y'.repeat(21) }))).status, 422);
-  assert.equal((await call(`/b/${id}/unlock`, post({ password: 'x'.repeat(20) }))).status, 302, 'the old password still works');
+  assert.match((await long.json()).error, /up to 8 characters/);
+  const { id } = await (await upload('app.apk', undefined, undefined, { password: 'x'.repeat(8) })).json();
+  assert.equal((await call(`/b/${id}/unlock`, post({ password: 'x'.repeat(8) }))).status, 302);
+  assert.equal((await admin(`/admin/${id}`, post({ password: 'y'.repeat(9) }))).status, 422);
+  assert.equal((await call(`/b/${id}/unlock`, post({ password: 'x'.repeat(8) }))).status, 302, 'the old password still works');
+
+  // The limit used to be 20, and those links still open.
+  const { hashPassword } = await import('../lib/auth.js');
+  const saved = JSON.parse((await store.get(`meta/${id}.json`)).body);
+  await store.put(`meta/${id}.json`, Buffer.from(JSON.stringify({ ...saved, password_hash: hashPassword('z'.repeat(20)) })));
+  assert.equal((await call(`/b/${id}/unlock`, post({ password: 'z'.repeat(20) }))).status, 302);
   await admin(`/admin/${id}/delete`, { method: 'POST' });
 });
 
@@ -636,6 +647,22 @@ test('the admin can label builds, and only the admin sees the label', async () =
   await admin(`/admin/${id}`, post({ type: '', expires: 'keep' }));
   assert.deepEqual(await shown(), []);
 
+  // The admin's own label takes the place of a type, and is kept only while it's chosen.
+  const tags = async () => [...(await dashboard()).matchAll(/class="kind custom" title="([^"]*)"/g)].map((m) => m[1]);
+  await admin(`/admin/${id}`, post({ type: 'custom', tag: '  Hot  <fix> ', expires: 'keep' }));
+  assert.deepEqual([await tags(), await shown()], [['Hot &lt;fix&gt;'], []]);
+  assert.match(await dashboard(), /<option value="tag:hot &lt;fix&gt;">Hot &lt;fix&gt;<\/option>/);
+  assert.match(await dashboard(), /data-type="" data-tag="hot &lt;fix&gt;"/);
+  assert.doesNotMatch(await (await call(`/b/${id}`)).text(), /Hot/, 'testers don’t see it');
+  assert.match(await (await admin(`/admin/${id}`)).text(), /value="custom" data-shows="custom-tag" checked[\s\S]*name="tag"[^>]*value="Hot &lt;fix&gt;"/);
+  await admin(`/admin/${id}`, post({ type: 'bug', tag: 'Hotfix', expires: 'keep' }));
+  assert.deepEqual([await tags(), await shown()], [[], ['bug']]);
+  await admin(`/admin/${id}`, post({ type: 'custom', tag: ' ', expires: 'keep' }));
+  assert.deepEqual([await tags(), await shown()], [[], []]);
+  const tagged = await share({ type: 'custom', tag: 'x'.repeat(99) });
+  assert.deepEqual(await tags(), ['x'.repeat(30)]);
+  await admin(`/admin/${tagged}/delete`, { method: 'POST' });
+
   // A client's name is kept only while the switch is on.
   const clients = async () => [...(await dashboard()).matchAll(/title="Client: ([^"]*)"/g)].map((m) => m[1]);
   await admin(`/admin/${id}`, post({ type: 'bug', for_client: '1', client: '  Acme  <Inc> ', expires: 'keep' }));
@@ -655,7 +682,7 @@ test('the admin can label builds, and only the admin sees the label', async () =
   const list = await dashboard();
   const menu = list.match(/<select id="label-filter"[\s\S]*?<\/select>/)[0];
   assert.deepEqual([...menu.matchAll(/value="([^"]*)"/g)].map((m) => m[1]), ['', 'type:bug', 'client:beta ltd']);
-  assert.match(list, /data-type="bug" data-client="beta ltd" data-created="\d+" data-ends="\d+" data-downloads="0"/);
+  assert.match(list, /data-type="bug" data-tag="" data-client="beta ltd" data-created="\d+" data-ends="\d+" data-downloads="0"/);
   assert.ok(list.includes(`data-qr="/b/${id}/qr.svg" data-link="https://builds.example.com/b/${id}"`));
   await admin(`/admin/${id}`, post({ expires: 'keep' }));
 
@@ -901,6 +928,35 @@ test('expired links stop working for visitors', async () => {
   await admin(`/admin/${id}`, post({ expires: '' }));
   assert.match(await (await admin(`/admin/${id}`)).text(), new RegExp(`Will expire on <time[^>]*>${day(14)}<`));
   assert.equal((await call(`/b/${id}`)).status, 200);
+});
+
+test('new links last 3 days, or from 1 day until the build is deleted', async () => {
+  const field = (text) => text.match(/<input id="expires"[^>]*min="(\d+)" max="(\d+)"[^>]*value="(\d+)"/).slice(1).map(Number);
+  assert.deepEqual(field(await (await call('/')).text()), [1, 5, 3], 'visitors');
+  assert.deepEqual(field(await (await admin('/')).text()), [1, 14, 3]);
+  assert.deepEqual(field(await (await admin('/admin')).text()), [1, 14, 3]);
+
+  const { id } = await (await upload('app.apk', undefined, undefined, { expires: '10' })).json();
+  const settings = async () => field(await (await admin(`/admin/${id}`)).text());
+  const saved = async () => JSON.parse((await store.get(`meta/${id}.json`)).body).expires_at;
+  assert.deepEqual(await settings(), [1, 14, 10]);
+  const unset = (await (await upload('app.apk')).json()).id; // lasts as long as the build
+  assert.deepEqual(field(await (await admin(`/admin/${unset}`)).text()), [1, 14, 14]);
+  await admin(`/admin/${unset}/delete`, { method: 'POST' });
+  const before = await saved();
+  await admin(`/admin/${id}`, post({ notes: 'New', expires: '10', expires_was: '10' }));
+  assert.equal(await saved(), before, 'saving something else doesn’t move the expiry');
+  await admin(`/admin/${id}`, post({ expires: '5', expires_was: '10' }));
+  assert.deepEqual(await settings(), [1, 14, 5]);
+
+  await admin(`/admin/${id}`, post({ expires: '0.00000001' }));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(await settings(), [0, 14, 0]);
+  await admin(`/admin/${id}`, post({ expires: '0', expires_was: '0' }));
+  assert.equal((await call(`/b/${id}`)).status, 410, 'stays expired');
+  await admin(`/admin/${id}`, post({ expires: '2', expires_was: '0' }));
+  assert.equal((await call(`/b/${id}`)).status, 200);
+  await admin(`/admin/${id}/delete`, { method: 'POST' });
 });
 
 test('large files arrive whole, and are refused once storage is full', async () => {

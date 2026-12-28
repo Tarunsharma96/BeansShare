@@ -67,7 +67,8 @@ function requireAdmin(req, res, next) {
 const siteOptions = (req) => ({
   admin: auth.isAdmin(req),
   base: baseUrl(req),
-  maxBytes: config.maxUploadBytes,
+  maxBytes: auth.isAdmin(req) ? config.maxUploadBytes : config.visitorUploadBytes,
+  linkDays: auth.isAdmin(req) ? config.keepDays : config.visitorLinkDays,
   keepDays: config.keepDays,
   contactEmail: config.contactEmail,
   r2: Boolean(config.r2),
@@ -225,15 +226,16 @@ app.post('/api/uploads', json, async (req, res) => {
   res.status(201).json(await builds.startUpload({ filename: req.body?.filename, size: req.body?.size, visitor }));
 });
 
-/** Reads the notes, expiry and password fields. `build` is the one being changed, if any. */
-function linkSettings(body, build) {
-  const { notes, expires, password, remove_password: removePassword } = body ?? {};
+/** Reads the notes, expiry and password fields. `build` is the one being changed, if any, and `maxDays` the longest a visitor's link can last. */
+function linkSettings(body, { build, maxDays } = {}) {
+  const { notes, expires, expires_was: shown, password, remove_password: removePassword } = body ?? {};
   if (String(password ?? '').length > MAX_PASSWORD) throw new BuildError(`Use a password of up to ${MAX_PASSWORD} characters.`);
   let passwordHash = removePassword ? null : (build?.password_hash ?? null);
   if (password) passwordHash = auth.hashPassword(String(password));
   let expiresAt = null;
-  if (expires === 'keep') expiresAt = build?.expires_at ?? null;
+  if (expires === 'keep' || (build && shown !== undefined && expires === shown)) expiresAt = build?.expires_at ?? null;
   else if (Number(expires) > 0) expiresAt = Date.now() + Number(expires) * DAY;
+  if (maxDays) expiresAt = Math.min(expiresAt ?? Infinity, Date.now() + maxDays * DAY);
   return { notes: String(notes ?? '').trim().slice(0, 5000), password_hash: passwordHash, expires_at: expiresAt };
 }
 
@@ -258,7 +260,7 @@ app.post('/api/uploads/:id/finish', express.json({ limit: '50kb' }), async (req,
   const admin = auth.isAdmin(req);
   let build;
   try {
-    build = await builds.finishUpload(id, { ...linkSettings(req.body), ...(admin && readLabels(req.body)) });
+    build = await builds.finishUpload(id, { ...linkSettings(req.body, { maxDays: admin ? undefined : config.visitorLinkDays }), ...(admin && readLabels(req.body)) });
   } catch (err) {
     if (!admin) auth.recordFailure(`upload|${auth.visitorId(req)}`);
     throw err;
@@ -342,7 +344,7 @@ app.get('/admin/:id', requireAdmin, loadBuild, async (req, res) => {
 });
 
 app.post('/admin/:id', requireAdmin, loadBuild, form, async (req, res) => {
-  await builds.saveSettings(req.build.id, { ...linkSettings(req.body, req.build), ...readLabels(req.body) });
+  await builds.saveSettings(req.build.id, { ...linkSettings(req.body, { build: req.build }), ...readLabels(req.body) });
   res.redirect(`/admin/${req.build.id}?saved`);
 });
 

@@ -70,16 +70,38 @@ document.addEventListener('reset', (event) => {
   for (const button of event.target.querySelectorAll('[data-reveal]')) reveal(button, false);
 });
 
-// A switch shows the fields it needs. Hidden fields are disabled, so they aren't required or sent.
+// The - and + buttons around a number.
+function showSteps(input) {
+  const box = input.closest('.stepper');
+  const days = Number(input.value);
+  box.querySelector('span').textContent = days === 1 ? 'Day' : 'Days';
+  box.querySelector('[data-step="-1"]').disabled = days <= input.min;
+  box.querySelector('[data-step="1"]').disabled = days >= input.max;
+}
+document.querySelectorAll('.stepper input').forEach(showSteps);
+document.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-step]');
+  if (!button) return;
+  const input = button.closest('.stepper').querySelector('input');
+  input.value = Math.min(input.max, Math.max(input.min, Math.round(Number(input.value)) + Number(button.dataset.step)));
+  showSteps(input);
+});
+document.addEventListener('input', (event) => {
+  if (event.target.closest('.stepper')) showSteps(event.target);
+});
+document.addEventListener('reset', (event) => {
+  setTimeout(() => event.target.querySelectorAll('.stepper input').forEach(showSteps)); // once the form has its first values back
+});
+
+// A switch or a choice shows the fields it needs. Hidden fields are disabled, so they aren't required or sent.
 function showFields(input) {
   const fields = document.getElementById(input.dataset.shows);
   fields.hidden = !input.checked;
   for (const field of fields.querySelectorAll('input')) field.disabled = !input.checked;
 }
 document.addEventListener('change', (event) => {
-  if (!event.target.dataset.shows) return;
-  showFields(event.target);
-  if (event.target.checked) document.getElementById(event.target.dataset.shows).querySelector('input').focus();
+  event.target.form?.querySelectorAll('[data-shows]').forEach(showFields); // all of them: choosing one hides another's
+  if (event.target.dataset.shows && event.target.checked) document.getElementById(event.target.dataset.shows).querySelector('input').focus();
 });
 document.addEventListener('reset', (event) => {
   setTimeout(() => event.target.querySelectorAll('[data-shows]').forEach(showFields)); // once the form has its first values back
@@ -166,7 +188,7 @@ function filterBuilds() {
   document.querySelector('#sort').value = sort;
   let shown = 0;
   for (const row of document.querySelectorAll('.builds tbody tr')) {
-    row.hidden = !row.textContent.toLowerCase().includes(query) || !inChip(row) || (label !== '' && ![`type:${row.dataset.type}`, `client:${row.dataset.client}`].includes(label));
+    row.hidden = !row.textContent.toLowerCase().includes(query) || !inChip(row) || (label !== '' && ![`type:${row.dataset.type}`, `tag:${row.dataset.tag}`, `client:${row.dataset.client}`].includes(label));
     if (!row.hidden) shown++;
     else row.querySelector('[name=id]').checked = false; // never delete what can't be seen
   }

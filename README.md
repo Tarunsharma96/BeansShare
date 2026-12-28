@@ -10,12 +10,13 @@ For everyone:
 - Emails the link, a QR code and a message to testers
 - Install page that adapts to Android, iPhone and desktop, where testers can leave feedback
 - Light and dark themes, following the device unless a visitor switches
-- Files up to 500 MB, deleted automatically 14 days after upload (`MAX_UPLOAD_MB` and `KEEP_DAYS`)
+- Files up to 200 MB with links that last up to 5 days (`VISITOR_MAX_UPLOAD_MB` and `VISITOR_LINK_DAYS`), or 500 MB and 14 days for the admin (`MAX_UPLOAD_MB` and `KEEP_DAYS`)
+- Builds are deleted automatically 14 days after upload
 
 For the admin:
 
 - A list of all builds, with search, sorting, filters by platform and label, and download counts
-- Labels for bugs, features, improvements and client builds
+- Labels for bugs, features, improvements, client builds, and your own
 - Version history for each app, with a permanent link and QR code that always open the newest version
 - Downloads of each build by device model, system version and approximate place, with a globe (places only on Vercel)
 - A bell that shows builds uploaded without logging in, until an admin opens them
