@@ -149,7 +149,7 @@ app.get('/admin/apps/:id', requireAdmin, async (req, res) => {
   res.send(views.appPage(found, { base, keepDays: config.keepDays, deleted: Number(req.query.deleted) || 0, needsHttps: found.platform === 'ios' && !base.startsWith('https://') }));
 });
 
-const sendTeamsPage = async (res, extra) => res.send(teamsPage(await emails.readTeams(), { mail: config.mail, hosted: config.hosted, ...extra }));
+const sendTeamsPage = async (res, extra) => res.send(teamsPage(await emails.readTeams(), { mail: config.mail, hosted: config.hosted, maxPeople: emails.MAX_PEOPLE, ...extra }));
 
 app.get('/admin/teams', requireAdmin, (req, res) => sendTeamsPage(res, { done: req.query.done }));
 
@@ -175,7 +175,7 @@ app.post('/admin/teams/:team', requireAdmin, form, async (req, res) => {
     await emails.addAddresses(team, typed);
   } catch (err) {
     if (!(err instanceof BuildError)) throw err;
-    return sendTeamsPage(res.status(422), { error: err.message, typed, at: team });
+    return sendTeamsPage(res.status(422), { error: err.message, typed: String(typed ?? '').trim().replace(/\s*\n\s*/g, ', '), at: team });
   }
   res.redirect(`/admin/teams?done=added#${encodeURIComponent(team)}`);
 });
@@ -201,8 +201,17 @@ app.post('/admin/teams/:team/change', requireAdmin, form, async (req, res) => {
   const { team } = req.params;
   const { address, action } = req.body ?? {};
   if (action === 'remove') {
-    await emails.removeAddress(team, address);
-    return res.redirect('/admin/teams?done=removed');
+    await emails.removeAddresses(team, address ?? []);
+    return res.redirect(`/admin/teams?done=removed#${encodeURIComponent(team)}`);
+  }
+  if (action === 'edit') {
+    try {
+      await emails.editAddress(team, address, req.body.to);
+    } catch (err) {
+      if (!(err instanceof BuildError)) throw err;
+      return sendTeamsPage(res.status(422), { editError: err.message, editing: address, newAddress: req.body.to, at: team });
+    }
+    return res.redirect(`/admin/teams?done=edited#${encodeURIComponent(team)}`);
   }
   const { teams } = await emails.readTeams();
   if (!config.mail || !emails.recipients(teams, [team]).includes(address)) return res.redirect('/admin/teams');

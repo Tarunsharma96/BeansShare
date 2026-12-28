@@ -755,7 +755,7 @@ progress::-moz-progress-bar { background: var(--blue); }
 }
 
 /* Teams */
-.teams { max-width: 760px; }
+.teams { max-width: 960px; }
 .teams > .intro { margin: 8px 0 0; }
 .teams > .success { margin: 20px 0 0; }
 .teams .settings { margin-top: 24px; }
@@ -768,15 +768,53 @@ progress::-moz-progress-bar { background: var(--blue); }
 .teams .hint { max-width: none; margin: 10px 0 0; font-size: 14px; }
 .teams > .hint { margin-top: 20px; }
 .teams .between { flex-wrap: wrap; }
-.teams .between .row { flex-wrap: wrap; gap: 8px; }
-.teams .rename { margin-bottom: 20px; }
+.teams .field { display: grid; grid-template-columns: 200px 1fr; gap: 0 24px; margin-top: 24px; }
+.field > label, .field > h3 { margin: 0; padding-top: 14px; font-size: 15px; font-weight: 500; line-height: 20px; letter-spacing: 0; }
+.field h3 span { color: var(--body); }
+.field > div:only-child { grid-column: 2; }
+.teams .star { color: var(--error); }
+.teams .field .hint { margin: 6px 0 0; font-size: 13px; }
+.teams .field .length { text-align: right; }
+.adding:has(input:placeholder-shown) button { display: none; }
+.teams .none { margin: 0; padding: 12px 0; }
 .teams h2 { min-width: 0; overflow-wrap: anywhere; }
-.teams .addresses { list-style: none; margin: 20px 0 0; padding: 0; border: 1px solid var(--line); border-radius: 12px; }
-.addresses li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 10px 10px 16px; color: var(--heading); }
+.teams .import { position: relative; width: fit-content; margin: 0; font-size: 15px; font-weight: 600; color: var(--link); border-radius: 4px; cursor: pointer; }
+.teams .import:hover { color: var(--link-dark); text-decoration: underline; }
+.teams .import:has(:focus-visible) { outline: 2px solid var(--link); outline-offset: 2px; }
+.teams .found { margin-top: 16px; padding: 16px; background: var(--grey); border: 1px solid var(--line); border-radius: 12px; }
+.found strong { color: var(--heading); overflow-wrap: anywhere; }
+.teams .import-note { margin: 4px 0 0; overflow-wrap: anywhere; }
+.found label { margin-top: 12px; }
+.found .row { margin-top: 12px; }
+.teams .addresses { list-style: none; max-height: 480px; overflow-y: auto; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 12px; }
+.teams .select { display: flex; align-items: center; gap: 16px; min-height: 52px; padding: 0 10px 0 16px; border: 1px solid var(--line); border-bottom: 0; border-radius: 12px 12px 0 0; }
+.teams .select + .addresses { margin-top: 0; border-radius: 0 0 12px 12px; }
+.teams .select { white-space: nowrap; }
+.select .check { flex: none; margin: 0; font-weight: 500; cursor: pointer; }
+.select strong { font-size: 14px; font-weight: 600; color: var(--link-dark); }
+.teams .select button { min-height: 36px; margin-left: auto; }
+.select button:disabled { display: none; }
+.select:has(button:enabled) { background: var(--tint-strong); }
+@media (max-width: 560px) {
+  .select:has(button:enabled) .check span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+.addresses li:has(.check :checked) { background: var(--tint); }
+.addresses .check { flex: 1 1 200px; margin: 0; font-size: 15px; cursor: pointer; }
+.addresses .check input { flex: none; }
+.addresses li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; padding: 7px 10px 7px 16px; color: var(--heading); }
 .addresses li + li { border-top: 1px solid var(--line); }
-.addresses span { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
-.addresses form { display: flex; flex: none; gap: 8px; }
-.addresses .remove { width: 40px; padding: 0; }
+.addresses li > span { flex: 1 1 200px; }
+.addresses span { min-width: 0; overflow-wrap: anywhere; }
+.addresses form { display: flex; flex: none; gap: 2px; }
+.teams .addresses form:not(.edit) button { width: 38px; min-height: 38px; padding: 0; color: var(--body); background: none; border-color: transparent; }
+.teams .addresses form:not(.edit) button:hover { color: var(--link); background: var(--tint); }
+.teams .addresses form:not(.edit) .remove:hover { color: var(--error); background: var(--red-tint); }
+.addresses .edit { flex: 1 0 100%; flex-direction: column; padding: 4px 0 6px; }
+@media (max-width: 780px) {
+  .teams .field { grid-template-columns: 1fr; gap: 6px; }
+  .field > label, .field > h3 { padding: 0; }
+  .field > div:only-child { grid-column: 1; }
+}
 
 /* Text pages */
 .prose { max-width: 720px; padding-block: clamp(48px, 8vw, 88px); }

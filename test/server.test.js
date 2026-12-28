@@ -14,6 +14,7 @@ import { parseBuild } from '../lib/parse.js';
 import { createDiskStore } from '../lib/store-disk.js';
 import { createR2Store } from '../lib/store-r2.js';
 import { placeName, withRegions } from '../lib/places.js';
+import { decode, findAddresses } from '../public/addresses.js';
 import { decodeVisit, deviceOf, encodeVisit, installer, placeOf } from '../lib/visits.js';
 import { startMailServer } from './mail-server.js';
 
@@ -796,6 +797,15 @@ test('the admin can delete one build or several at once', async () => {
   await remove([['id', renewed], ['id', active]]);
 });
 
+test('addresses are found in a .csv file, whichever way it was saved', () => {
+  const csv = '\uFEFFName,Email\r\n"Lee, Ann",Ann@Example.com\r\nBob,bob@example.com\r\n\r\n,,\r\nCat,cat@example\r\nDan,\r\nAnn again,ann@example.com';
+  const expected = { found: ['ann@example.com', 'bob@example.com'], skipped: ['Cat,cat@example', 'Dan,'] };
+  assert.deepEqual(findAddresses(decode(new TextEncoder().encode(csv).buffer)), expected);
+  assert.deepEqual(findAddresses(decode(new Uint8Array(Buffer.from(csv, 'utf16le')).buffer)), expected, 'UTF-16 from Excel');
+  assert.deepEqual(findAddresses('ann@example.com;QA\nBob <bob@example.com>\to’x'), { found: ['ann@example.com', 'bob@example.com'], skipped: [] });
+  assert.deepEqual(findAddresses('Name,Email\n'), { found: [], skipped: [] });
+});
+
 test('new links are emailed to the teams the admin chooses', async () => {
   const change = (path, fields, send = admin) => send(`/admin/teams${path}`, post(fields));
   const finish = async (res) => (await res).json();
@@ -824,9 +834,32 @@ test('new links are emailed to the teams the admin chooses', async () => {
   assert.equal(wrong.status, 422);
   assert.match(await wrong.text(), /value="ann@example\.com, nope"[\s\S]*“nope” isn’t a complete/);
   await change(`/${qa}`, { emails: 'Ann@example.com, bob@example.com ann@example.com' });
-  await change(`/${dev}`, { emails: 'ann@example.com;cat@example.com' });
+  await change(`/${dev}`, { emails: 'ann@example.com\r\ncat@example.com' }); // as from a .csv file
+  assert.match(await (await change(`/${dev}`, { emails: 'dan@example.com\r\nnope' })).text(), /value="dan@example\.com, nope"/);
   assert.match(await (await admin('/admin')).text(), /name="teams" value="[\w-]{11}" checked> QA &lt;team&gt; <span>2</);
   assert.doesNotMatch(await (await call('/')).text(), /name="teams"|Developers/, 'visitors don’t see teams');
+
+  // A wrong address can be corrected where it is.
+  const correct = (address, to, send) => change(`/${dev}/change`, { action: 'edit', address, to }, send);
+  const listed = async () => [...(await (await admin('/admin/teams')).text()).split('<h2>Developers</h2>')[1].matchAll(/<li>(?:<label[^>]*><input[^>]*> )?<span>([^<]*)<\/span>/g)].map((m) => m[1]);
+  assert.equal((await correct('ann@example.com', ' Anna@example.com ')).status, 302);
+  assert.deepEqual(await listed(), ['anna@example.com', 'cat@example.com']);
+  assert.match(await (await correct('anna@example.com', 'anna@')).text(), /value="anna@"[\s\S]*“anna@” isn’t a complete/);
+  assert.match(await (await correct('anna@example.com', 'cat@example.com')).text(), /cat@example\.com is already in this team/);
+  assert.equal((await correct('gone@example.com', 'x@example.com')).status, 422);
+  assert.equal((await correct('anna@example.com', 'x@example.com', call)).headers.get('location'), '/admin');
+  await correct('anna@example.com', 'ann@example.com');
+  assert.deepEqual(await listed(), ['ann@example.com', 'cat@example.com']);
+
+  // Several can be removed at once.
+  await change(`/${dev}`, { emails: 'dan@example.com, eve@example.com, fay@example.com' });
+  const removal = (addresses, send) => change(`/${dev}/change`, [['action', 'remove'], ...addresses.map((address) => ['address', address])], send);
+  assert.equal((await removal(['dan@example.com'], call)).headers.get('location'), '/admin');
+  await removal([]);
+  assert.equal((await listed()).length, 5);
+  await removal(['dan@example.com', 'fay@example.com', 'gone@example.com']);
+  assert.deepEqual(await listed(), ['ann@example.com', 'cat@example.com', 'eve@example.com']);
+  await removal(['eve@example.com']);
 
   // Renaming keeps the addresses.
   const rename = (id, name, send) => change(`/${id}/rename`, { name }, send);
