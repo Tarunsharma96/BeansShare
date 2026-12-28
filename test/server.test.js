@@ -861,6 +861,8 @@ test('new links are emailed to the teams the admin chooses', async () => {
   assert.deepEqual(await listed(), ['ann@example.com', 'cat@example.com', 'eve@example.com']);
   await removal(['eve@example.com']);
 
+  assert.match(await (await admin('/admin/teams')).text(), /<h2>Developers<\/h2><span class="tag">2 people<\/span>/);
+
   // Renaming keeps the addresses.
   const rename = (id, name, send) => change(`/${id}/rename`, { name }, send);
   assert.equal((await rename(dev, 'Hacked', call)).headers.get('location'), '/admin');

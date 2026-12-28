@@ -1,4 +1,4 @@
-// The Teams page: naming teams, adding people from a .csv file, and removing several at once.
+// The Tester Teams page: naming teams, adding people from a .csv file, and removing several at once.
 import { decode, findAddresses } from './addresses.js';
 
 const MAX_SHOWN = 3; // skipped rows
@@ -59,7 +59,7 @@ for (const input of document.querySelectorAll('[data-import]')) {
   });
 }
 
-const MAX_NAMED = 5; // in the question before removing
+const MAX_NAMED = 5; // in the question before deleting
 
 for (const form of document.querySelectorAll('.select')) {
   const all = form.querySelector('[data-all]');
@@ -71,9 +71,10 @@ for (const form of document.querySelectorAll('.select')) {
     all.indeterminate = picked.length > 0 && !all.checked;
     form.querySelector('strong').textContent = picked.length ? `${picked.length} selected` : '';
     button.disabled = !picked.length;
+    button.querySelector('span').textContent = picked.length > 1 ? ' members' : ' member';
     const names = picked.slice(0, MAX_NAMED).map((box) => `• ${box.value}`);
     if (picked.length > MAX_NAMED) names.push(`and ${picked.length - MAX_NAMED} more`);
-    button.dataset.confirm = `Remove ${picked.length === 1 ? 'this person' : `these ${picked.length} people`} from ${form.dataset.team}?\n\n${names.join('\n')}`;
+    button.dataset.confirm = `Delete ${picked.length === 1 ? 'this member' : `these ${picked.length} members`} from ${form.dataset.team}?\n\n${names.join('\n')}`;
   };
   all.addEventListener('change', () => {
     for (const box of boxes) box.checked = all.checked;

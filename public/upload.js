@@ -256,7 +256,7 @@ if (box) {
       const note = $('.emailed'); // only the admin has it
       if (note) {
         note.hidden = emailed === undefined;
-        note.textContent = emailed ? `Emailed to ${emailed} ${emailed === 1 ? 'person' : 'people'}.` : 'The email couldn’t be sent, so share the link yourself. Send a test from the Teams page to find out why.';
+        note.textContent = emailed ? `Emailed to ${emailed} ${emailed === 1 ? 'person' : 'people'}.` : 'The email couldn’t be sent, so share the link yourself. Send a test from the Tester Teams page to find out why.';
       }
       if ($('.ready')) showReady({ id, emailKey, ends });
       form.reset();
