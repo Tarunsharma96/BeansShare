@@ -4,19 +4,24 @@ import { pipeline } from 'node:stream/promises';
 import express from 'express';
 import * as plist from 'plist';
 import QRCode from 'qrcode';
+import * as access from './lib/access.js';
 import * as auth from './lib/auth.js';
 import * as builds from './lib/builds.js';
 import { config, lanAddress } from './lib/config.js';
 import { readLabels } from './lib/labels.js';
+import { html } from './lib/html.js';
 import { BuildError } from './lib/parse.js';
 import { readTickets } from './lib/tickets.js';
 import * as emails from './lib/emails.js';
+import { SignInError, finishSignIn, startSignIn } from './lib/google.js';
 import { homePage } from './lib/home.js';
 import { installPage } from './lib/install.js';
 import { INFO_PAGES, infoPage } from './lib/info.js';
 import { MAX_PASSWORD } from './lib/link-fields.js';
+import { peoplePage, permissionsPage } from './lib/people-page.js';
 import { teamsPage } from './lib/teams-page.js';
 import { noticeList, noticeOf } from './lib/notices.js';
+import { LIMITED, changesBuilds, getsNotices, opensTeams } from './lib/roles.js';
 import * as views from './lib/views.js';
 import { DEVICE_HINTS, deviceOf, installer, placeOf } from './lib/visits.js';
 
@@ -57,19 +62,26 @@ function baseUrl(req) {
   return lan ? `http://${lan}:${config.port}` : `${req.protocol}://${host}`;
 }
 
-function requireAdmin(req, res, next) {
-  if (auth.isAdmin(req)) return next();
-  res.redirect('/admin');
-}
+/** Lets through only people who pass `test`. Someone who isn't signed in is asked to sign in first. */
+const only = (test) => async (req, res, next) => {
+  const who = await access.whoIs(req);
+  if (!who.role) return res.redirect('/admin');
+  if (test(who)) return next();
+  if (req.accepts(['html', 'json']) === 'json') return res.status(403).json({ error: 'Your role doesn’t allow this.' });
+  res.status(403).send(views.messagePage('You don’t have access to this', html`Your role doesn’t include it. If you need it, ask your admin. <a href="/admin">Back to your builds</a>`));
+};
+const requires = (permission) => only((who) => who.can(permission));
+const requireAdmin = only((who) => who.role === 'admin');
 
 // ---- Public pages ----
 
 /** What the public pages need to know about this visitor and this site. */
-const siteOptions = (req) => ({
-  admin: auth.isAdmin(req),
+const siteOptions = (req, who) => ({
+  who,
+  admin: who.can('upload'), // gets the upload form with every option
   base: baseUrl(req),
-  maxBytes: auth.isAdmin(req) ? config.maxUploadBytes : config.visitorUploadBytes,
-  linkDays: auth.isAdmin(req) ? config.keepDays : config.visitorLinkDays,
+  maxBytes: who.can('upload') ? config.maxUploadBytes : config.visitorUploadBytes,
+  linkDays: who.can('upload') ? config.keepDays : config.visitorLinkDays,
   keepDays: config.keepDays,
   contactEmail: config.contactEmail,
   r2: Boolean(config.r2),
@@ -77,12 +89,15 @@ const siteOptions = (req) => ({
   hosted: config.hosted,
 });
 
-/** The teams to offer when uploading. Only the admin can choose, once there is an account to send from. */
-const teamChoices = async (req) =>
-  config.mail && auth.isAdmin(req) ? (await emails.readTeams()).teams.filter((team) => team.addresses.length) : [];
+/** The teams to offer when uploading: they're emailed the link, and find the build in their list. */
+const teamChoices = async (who) =>
+  who.can('upload') && who.can('send') ? (await emails.readTeams()).teams.filter((team) => team.addresses.length) : [];
 
-app.get('/', async (req, res) => res.send(homePage({ ...siteOptions(req), teams: await teamChoices(req) })));
-for (const name of INFO_PAGES) app.get(`/${name}`, (req, res) => res.send(infoPage(name, siteOptions(req))));
+app.get('/', async (req, res) => {
+  const who = await access.whoIs(req);
+  res.send(homePage({ ...siteOptions(req, who), teams: await teamChoices(who) }));
+});
+for (const name of INFO_PAGES) app.get(`/${name}`, async (req, res) => res.send(infoPage(name, siteOptions(req, await access.whoIs(req)))));
 
 const qrCode = (url) => QRCode.toString(url, { type: 'svg', margin: 2 });
 app.get('/qr.svg', async (req, res) => res.type('svg').send(await qrCode(baseUrl(req))));
@@ -100,6 +115,30 @@ app.post('/admin/login', form, (req, res) => {
   res.redirect('/admin');
 });
 
+/** Where Google sends people back to. It has to be listed in the Google project, letter for letter. */
+const callbackUrl = (req) => `${config.publicUrl || `${req.protocol}://${req.get('host')}`}/auth/google/callback`;
+
+app.get('/auth/google', (req, res) => {
+  if (!config.google) return res.redirect('/admin');
+  const { url, memory } = startSignIn(callbackUrl(req));
+  auth.rememberSignIn(req, res, memory);
+  res.set('Cache-Control', 'no-store').redirect(url);
+});
+
+app.get('/auth/google/callback', async (req, res) => {
+  if (!config.google) return res.redirect('/admin');
+  res.set('Cache-Control', 'no-store');
+  try {
+    const person = await access.rememberPerson(await finishSignIn(req.query, auth.recallSignIn(req, res), callbackUrl(req)));
+    if (person.blocked) throw new SignInError('Your access has been turned off. Ask your admin to turn it on again.');
+    auth.signInPerson(req, res, person.email);
+    res.redirect('/admin');
+  } catch (err) {
+    if (!(err instanceof SignInError)) throw err;
+    res.status(403).send(views.loginPage(null, err.message));
+  }
+});
+
 app.post('/logout', (req, res) => {
   auth.signOut(res);
   res.redirect('/');
@@ -112,19 +151,21 @@ app.get('/builds/:id', (req, res) => res.redirect(`/admin/${encodeURIComponent(r
 // ---- Managing builds ----
 
 app.get('/admin', async (req, res) => {
-  if (!auth.isAdmin(req)) return res.send(views.loginPage());
-  const [list, pending, teams, visits] = await Promise.all([builds.listBuilds(), builds.pendingBytes(), teamChoices(req), builds.listAllVisits()]);
-  const apps = await builds.listApps(list);
+  const who = await access.whoIs(req);
+  if (!who.role) return res.send(views.loginPage());
+  const [every, pending, teams, visits] = await Promise.all([builds.listBuilds(), builds.pendingBytes(), teamChoices(who), who.can('stats') ? builds.listAllVisits() : []]);
+  const list = who.can('all') ? every : (await access.visibleTo(who, every)).filter((build) => who.can('expiry') || views.timeLeft(build, config.keepDays));
+  const apps = who.can('versions') ? await builds.listApps(list) : [];
   const history = (build) => {
     const app = builds.appOf(build, apps);
     return app && { id: app.id, count: list.filter((other) => builds.appOf(other, apps) === app).length };
   };
-  res.send(views.dashboardPage(list, { teams, history, visits, maxBytes: config.maxUploadBytes, keepDays: config.keepDays, base: baseUrl(req), deleted: Number(req.query.deleted) || 0, pending, maxStorage: config.maxStorageBytes, bucket: config.r2 && config.r2.bucket }));
+  res.send(views.dashboardPage(list, { who, teams, history, visits, maxBytes: config.maxUploadBytes, keepDays: config.keepDays, base: baseUrl(req), deleted: Number(req.query.deleted) || 0, pending, maxStorage: config.maxStorageBytes, bucket: who.role === 'admin' && config.r2 && config.r2.bucket }));
 });
 
-app.use('/admin/notifications', (req, res, next) => {
+app.use('/admin/notifications', async (req, res, next) => {
   res.set('Cache-Control', 'no-store');
-  if (!auth.isAdmin(req)) return res.status(401).end();
+  if (!getsNotices(await access.whoIs(req))) return res.status(401).end();
   next();
 });
 app.get('/admin/notifications', async (req, res) => res.send(noticeList(await builds.listUnread())));
@@ -132,73 +173,116 @@ app.get('/admin/notifications/count', async (req, res) => res.json({ unread: awa
 
 // `only` comes from a row's own button, which ignores the ticked boxes. With `expired`, builds whose link was
 // turned back on since the page loaded are left alone.
-app.post('/admin/delete', requireAdmin, form, async (req, res) => {
+app.post('/admin/delete', requires('delete'), form, async (req, res) => {
   const { only, id, app, expired } = req.body ?? {};
   let ids = [only ?? id ?? []].flat();
   if (expired) {
     const found = (await Promise.all(ids.map(builds.getBuild))).filter(Boolean);
     ids = found.filter((build) => !views.timeLeft(build, config.keepDays)).map((build) => build.id);
   }
+  const who = await access.whoIs(req);
+  if (!who.can('all')) {
+    const found = (await Promise.all(ids.map(builds.getBuild))).filter(Boolean);
+    ids = (await access.visibleTo(who, found)).map((build) => build.id);
+  }
   const count = await builds.deleteBuilds(ids);
   res.redirect(`/admin${app ? `/apps/${encodeURIComponent(app)}` : ''}?deleted=${count}`);
 });
 
-app.get('/admin/apps/:id', requireAdmin, async (req, res) => {
+app.get('/admin/apps/:id', requires('versions'), async (req, res) => {
+  const who = await access.whoIs(req);
   const found = await builds.getApp(req.params.id);
-  if (!found) return res.status(404).send(views.messagePage('App not found', 'Check the address, or choose a build from the list.'));
+  if (found && !who.can('all')) {
+    found.builds = await access.visibleTo(who, found.builds);
+    if (!found.builds.includes(found.latest)) found.latest = undefined;
+  }
+  if (!found || (!found.builds.length && !who.can('all'))) return res.status(404).send(views.messagePage('App not found', 'Check the address, or choose a build from the list.'));
   const base = baseUrl(req);
-  res.send(views.appPage(found, { base, keepDays: config.keepDays, deleted: Number(req.query.deleted) || 0, needsHttps: found.platform === 'ios' && !base.startsWith('https://') }));
+  res.send(views.appPage(found, { who, base, keepDays: config.keepDays, deleted: Number(req.query.deleted) || 0, needsHttps: found.platform === 'ios' && !base.startsWith('https://') }));
 });
 
-const sendTeamsPage = async (res, extra) => res.send(teamsPage(await emails.readTeams(), { mail: config.mail, hosted: config.hosted, maxPeople: emails.MAX_PEOPLE, ...extra }));
+// ---- People and permissions ----
 
-app.get('/admin/teams', requireAdmin, (req, res) => sendTeamsPage(res, { done: req.query.done }));
+app.get('/admin/people', requires('people'), async (req, res) => {
+  res.send(peoplePage(await access.listPeople(), { who: await access.whoIs(req), google: config.google, callback: callbackUrl(req), hosted: config.hosted, domain: config.companyDomain }));
+});
 
-app.post('/admin/teams', requireAdmin, form, async (req, res) => {
+// The page's script changes a role, and expects no page back. The Block button is an ordinary form.
+app.post('/admin/people', requires('people'), form, async (req, res) => {
+  const { email, role, blocked } = req.body ?? {};
+  const who = await access.whoIs(req);
+  if (email === who.email) throw new BuildError('You can’t change your own access. Ask another admin.');
+  await access.changePerson(String(email), { role, blocked: blocked === undefined ? undefined : blocked === '1' }, who);
+  if (role !== undefined) return res.status(204).end();
+  res.redirect('/admin/people');
+});
+
+app.get('/admin/permissions', requireAdmin, async (req, res) => res.send(permissionsPage(await access.readPermissions(), { who: await access.whoIs(req) })));
+
+app.post('/admin/permissions', requireAdmin, form, async (req, res) => {
+  const { role, permission, on } = req.body ?? {};
+  await access.setPermission(role, permission, on === '1');
+  res.status(204).end();
+});
+
+/** Shows the site as another role, or stops doing so. Only `owner` still says they're an admin while it lasts. */
+app.post('/admin/preview', only((who) => who.owner), form, (req, res) => {
+  const role = LIMITED.includes(req.body?.role) && req.body.role;
+  auth.setPreview(req, res, role);
+  res.redirect(role ? '/admin' : '/admin/permissions');
+});
+
+// ---- Tester Teams ----
+
+const sendTeamsPage = async (req, res, extra) => res.send(teamsPage(await emails.readTeams(), { who: await access.whoIs(req), mail: config.mail, hosted: config.hosted, maxPeople: emails.MAX_PEOPLE, ...extra }));
+
+app.get('/admin/teams', only(opensTeams), (req, res) => sendTeamsPage(req, res, { done: req.query.done }));
+
+app.post('/admin/teams', requires('editTeams'), form, async (req, res) => {
   try {
     const id = await emails.createTeam(req.body?.name);
     res.redirect(`/admin/teams?done=created#${id}`);
   } catch (err) {
     if (!(err instanceof BuildError)) throw err;
-    await sendTeamsPage(res.status(422), { error: err.message, typed: req.body?.name });
+    await sendTeamsPage(req, res.status(422), { error: err.message, typed: req.body?.name });
   }
 });
 
-app.post('/admin/teams/visitors', requireAdmin, form, async (req, res) => {
+app.post('/admin/teams/visitors', requires('settings'), form, async (req, res) => {
   await emails.setVisitors(Boolean(req.body?.visitors));
   res.redirect('/admin/teams?done=visitors');
 });
 
-app.post('/admin/teams/:team', requireAdmin, form, async (req, res) => {
+app.post('/admin/teams/:team', requires('members'), form, async (req, res) => {
   const { team } = req.params;
   const typed = req.body?.emails;
   try {
     await emails.addAddresses(team, typed);
   } catch (err) {
     if (!(err instanceof BuildError)) throw err;
-    return sendTeamsPage(res.status(422), { error: err.message, typed: String(typed ?? '').trim().replace(/\s*\n\s*/g, ', '), at: team });
+    return sendTeamsPage(req, res.status(422), { error: err.message, typed: String(typed ?? '').trim().replace(/\s*\n\s*/g, ', '), at: team });
   }
   res.redirect(`/admin/teams?done=added#${encodeURIComponent(team)}`);
 });
 
-app.post('/admin/teams/:team/rename', requireAdmin, form, async (req, res) => {
+app.post('/admin/teams/:team/rename', requires('editTeams'), form, async (req, res) => {
   const { team } = req.params;
   const newName = req.body?.name;
   try {
     await emails.renameTeam(team, newName);
   } catch (err) {
     if (!(err instanceof BuildError)) throw err;
-    return sendTeamsPage(res.status(422), { nameError: err.message, newName, at: team });
+    return sendTeamsPage(req, res.status(422), { nameError: err.message, newName, at: team });
   }
   res.redirect(`/admin/teams?done=renamed#${encodeURIComponent(team)}`);
 });
 
-app.post('/admin/teams/:team/delete', requireAdmin, async (req, res) => {
+app.post('/admin/teams/:team/delete', requires('editTeams'), async (req, res) => {
   await emails.deleteTeam(req.params.team);
   res.redirect('/admin/teams?done=deleted');
 });
 
-app.post('/admin/teams/:team/change', requireAdmin, form, async (req, res) => {
+app.post('/admin/teams/:team/change', requires('members'), form, async (req, res) => {
   const { team } = req.params;
   const { address, action } = req.body ?? {};
   if (action === 'remove') {
@@ -210,7 +294,7 @@ app.post('/admin/teams/:team/change', requireAdmin, form, async (req, res) => {
       await emails.editAddress(team, address, req.body.to);
     } catch (err) {
       if (!(err instanceof BuildError)) throw err;
-      return sendTeamsPage(res.status(422), { editError: err.message, editing: address, newAddress: req.body.to, at: team });
+      return sendTeamsPage(req, res.status(422), { editError: err.message, editing: address, newAddress: req.body.to, at: team });
     }
     return res.redirect(`/admin/teams?done=edited#${encodeURIComponent(team)}`);
   }
@@ -219,7 +303,7 @@ app.post('/admin/teams/:team/change', requireAdmin, form, async (req, res) => {
   try {
     await emails.send([address], emails.testMessage);
   } catch (err) {
-    return sendTeamsPage(res.status(502), { error: emails.sendProblem(err), at: team });
+    return sendTeamsPage(req, res.status(502), { error: emails.sendProblem(err), at: team });
   }
   res.redirect('/admin/teams?done=tested');
 });
@@ -231,7 +315,9 @@ app.post('/admin/teams/:team/change', requireAdmin, form, async (req, res) => {
 const json = express.json({ limit: '10kb' });
 
 app.post('/api/uploads', json, async (req, res) => {
-  const visitor = auth.isAdmin(req) ? null : auth.visitorId(req); // visitors have a daily limit
+  const who = await access.whoIs(req);
+  if (who.role && !who.can('upload')) throw new BuildError('Your role can’t upload builds. Ask your admin if you need to.');
+  const visitor = who.role ? null : auth.visitorId(req); // visitors have a daily limit
   if (visitor && auth.isBlocked(`upload|${visitor}`)) throw new BuildError('Too many uploads failed. Wait 15 minutes and try again.');
   res.status(201).json(await builds.startUpload({ filename: req.body?.filename, size: req.body?.size, visitor }));
 });
@@ -248,6 +334,9 @@ function linkSettings(body, { build, maxDays } = {}) {
   if (maxDays) expiresAt = Math.min(expiresAt ?? Infinity, Date.now() + maxDays * DAY);
   return { notes: String(notes ?? '').trim().slice(0, 5000), password_hash: passwordHash, expires_at: expiresAt };
 }
+
+/** The ids that belong to a team. Like emailLink, it takes every team if none were offered. */
+const pickTeams = (teams, chosen) => teams.map((team) => team.id).filter((id) => !Array.isArray(chosen) || chosen.includes(id));
 
 /** Sends a new link to the chosen teams. Returns how many people got it, or undefined if nobody should. */
 async function emailLink(build, link, { admin, chosen }) {
@@ -267,10 +356,17 @@ async function emailLink(build, link, { admin, chosen }) {
 // The settings arrive with the last step, so a password protects the link from its first moment.
 app.post('/api/uploads/:id/finish', express.json({ limit: '50kb' }), async (req, res) => {
   const { id } = req.params;
-  const admin = auth.isAdmin(req);
+  const who = await access.whoIs(req);
+  if (who.role && !who.can('upload')) throw new BuildError('Your role can’t upload builds. Ask your admin if you need to.');
+  const admin = who.can('upload');
   let build;
   try {
-    build = await builds.finishUpload(id, { ...linkSettings(req.body, { maxDays: admin ? undefined : config.visitorLinkDays }), ...(admin && { ...readLabels(req.body), tickets: readTickets(req.body) }) });
+    const { teams, visitors } = await emails.readTeams();
+    build = await builds.finishUpload(id, {
+      ...linkSettings(req.body, { maxDays: admin ? undefined : config.visitorLinkDays }),
+      ...(admin && { ...readLabels(req.body), tickets: who.can('tickets') ? readTickets(req.body) : [], uploaded_by: who.email }),
+      shared_teams: admin ? pickTeams(teams, who.can('send') ? req.body?.teams : []) : visitors ? teams.map((team) => team.id) : [],
+    });
   } catch (err) {
     if (!admin) auth.recordFailure(`upload|${auth.visitorId(req)}`);
     throw err;
@@ -280,7 +376,7 @@ app.post('/api/uploads/:id/finish', express.json({ limit: '50kb' }), async (req,
     const from = { ...deviceOf(req.headers), ...(config.hosted && placeOf(req.headers)) };
     await builds.addNotice(noticeOf(build, from)).catch((err) => console.error('Admin not notified:', err)); // the link itself still works
   }
-  const emailed = await emailLink(build, `${baseUrl(req)}/b/${id}`, { admin, chosen: req.body?.teams });
+  const emailed = await emailLink(build, `${baseUrl(req)}/b/${id}`, { admin, chosen: admin && !who.can('send') ? [] : req.body?.teams });
   res.status(201).json({ ...(admin && { emailed }), id, url: admin ? `/admin/${id}` : `/b/${id}`, link: `${baseUrl(req)}/b/${id}`, ...(!admin && config.mail && { emailKey: auth.emailKey(id) }), ends: views.linkEnds(build, config.keepDays) });
 });
 
@@ -294,7 +390,10 @@ app.post('/api/builds/:id/email', json, async (req, res) => {
   const { addresses, note } = emails.readTesters(req.body);
   await emails.reserveVisitorEmails(auth.visitorId(req), addresses.length);
   try {
-    res.json({ sent: await emails.send(addresses, await emails.visitorMessage(build, `${baseUrl(req)}/b/${id}`, note)) });
+    const sent = await emails.send(addresses, await emails.visitorMessage(build, `${baseUrl(req)}/b/${id}`, note));
+    const colleagues = addresses.filter((address) => address.endsWith(`@${config.companyDomain}`)); // only they can sign in
+    if (colleagues.length) await builds.shareWith(id, colleagues.map(auth.addressCode)).catch((err) => console.error(err)); // it's sent either way
+    res.json({ sent });
   } catch (err) {
     console.error('Testers not emailed:', err.code ?? err.message);
     throw new BuildError(err.code === 'EENVELOPE' ? 'The email was refused. Check the addresses and try again.' : 'The email couldn’t be sent. Share the link instead.');
@@ -327,20 +426,31 @@ app.get('/api/cron/cleanup', async (req, res) => {
 async function loadBuild(req, res, next) {
   req.build = await builds.getBuild(req.params.id);
   if (req.build) return next();
+  noBuild(res);
+}
+function noBuild(res) {
   res.status(404).send(views.messagePage('Build not found', `The link may be mistyped, or the build may have been deleted. Builds are kept for ${config.keepDays} days.`));
 }
 
-app.get('/admin/:id', requireAdmin, loadBuild, async (req, res) => {
+/** Loads a build from someone's own list. For any other, they're told the same as if there were none. */
+const loadOwn = [loadBuild, async (req, res, next) => ((await (await access.whoIs(req)).sees(req.build)) ? next() : noBuild(res))];
+const signedIn = only(() => true);
+
+app.get('/admin/:id', signedIn, loadOwn, async (req, res) => {
+  const who = await access.whoIs(req);
   const base = baseUrl(req);
   const { id } = req.build;
-  const [apps, feedback, visits] = await Promise.all([
-    builds.listApps([req.build]),
-    builds.listFeedback(id),
-    builds.listVisits(id),
-    req.build.visitor && builds.markRead(id).catch((err) => console.error(err)), // before the page asks how many are unread
+  const [apps, feedback, visits, teams] = await Promise.all([
+    who.can('versions') ? builds.listApps([req.build]) : [],
+    who.can('feedback') ? builds.listFeedback(id) : [],
+    who.can('stats') || who.can('activity') ? builds.listVisits(id) : [],
+    who.can('send') ? emails.readTeams().then((saved) => saved.teams) : [],
+    req.build.visitor && getsNotices(who) && !who.preview && builds.markRead(id).catch((err) => console.error(err)), // before the page asks how many are unread
   ]);
   res.send(
     views.managePage(req.build, {
+      who,
+      teams,
       app: builds.appOf(req.build, apps),
       link: `${base}/b/${req.build.id}`,
       keepDays: config.keepDays,
@@ -353,12 +463,22 @@ app.get('/admin/:id', requireAdmin, loadBuild, async (req, res) => {
   );
 });
 
-app.post('/admin/:id', requireAdmin, loadBuild, form, async (req, res) => {
-  await builds.saveSettings(req.build.id, { ...linkSettings(req.body, { build: req.build }), ...readLabels(req.body), tickets: readTickets(req.body) });
+app.post('/admin/:id', only(changesBuilds), loadOwn, form, async (req, res) => {
+  const who = await access.whoIs(req);
+  const link = linkSettings(req.body, { build: req.build });
+  const { teams } = await emails.readTeams();
+  await builds.saveSettings(req.build.id, {
+    // Only what the form showed them, so the rest stays as it was.
+    ...(who.can('notes') && { notes: link.notes }),
+    ...(who.can('expiry') && { expires_at: link.expires_at }),
+    ...(who.can('edit') && { password_hash: link.password_hash, ...readLabels(req.body) }),
+    ...(who.can('edit') && who.can('tickets') && { tickets: readTickets(req.body) }),
+    ...(who.can('send') && req.body?.sharing && { shared_teams: pickTeams(teams, [req.body.teams ?? []].flat()) }),
+  });
   res.redirect(`/admin/${req.build.id}?saved`);
 });
 
-app.post('/admin/:id/delete', requireAdmin, loadBuild, async (req, res) => {
+app.post('/admin/:id/delete', requires('delete'), loadOwn, async (req, res) => {
   await builds.deleteBuild(req.build.id);
   res.redirect('/admin?deleted=1');
 });
@@ -381,26 +501,31 @@ app.get('/a/:id/qr.svg', async (req, res, next) => {
 
 // ---- Shared links ----
 
-function requireAccess(req, res, next) {
+/** `allows` lets some people past the expiry date and the password. Links that need neither aren't looked up. */
+const requireAccess = (allows) => async (req, res, next) => {
   res.set('Cache-Control', 'private, no-cache');
-  if (req.build.expires_at && req.build.expires_at < Date.now() && !auth.isAdmin(req)) {
-    return res.status(410).send(views.messagePage('This link has expired', 'Ask the person who sent it for a new one.'));
-  }
-  if (!auth.canOpen(req, req.build)) return res.status(401).send(views.unlockPage(req.build));
-  next();
-}
-const shared = [loadBuild, requireAccess];
+  const { build } = req;
+  const expired = build.expires_at && build.expires_at < Date.now();
+  if ((!expired && auth.canOpen(req, build)) || (await allows(await access.whoIs(req), build))) return next();
+  if (expired) return res.status(410).send(views.messagePage('This link has expired', 'Ask the person who sent it for a new one.'));
+  res.status(401).send(views.unlockPage(build));
+};
+const shared = [loadBuild, requireAccess(access.manages)];
+const listed = [loadBuild, requireAccess((who, build) => who.sees(build))]; // the icon and QR code are also in their list
 
 async function sendInstallPage(req, res, extra) {
   const base = baseUrl(req);
+  const who = await access.whoIs(req);
   const build = await builds.withDetails(req.build);
-  const manifest = `${base}/b/${build.id}/manifest.plist?t=${auth.installToken(build)}`;
+  const by = who.email ? `&by=${auth.installerToken(build, who.email)}` : '';
+  const manifest = `${base}/b/${build.id}/manifest.plist?t=${auth.installToken(build)}${by}`;
   res.send(
     installPage(build, {
       installUrl: `itms-services://?action=download-manifest&url=${encodeURIComponent(manifest)}`,
       secure: base.startsWith('https://'),
       link: `${base}/b/${build.id}`,
       keepDays: config.keepDays,
+      ...(who.role && { can: who.can }),
       ...extra,
     }),
   );
@@ -408,7 +533,7 @@ async function sendInstallPage(req, res, extra) {
 
 app.get('/b/:id', shared, async (req, res) => {
   const sent = 'thanks' in req.query;
-  if (req.method === 'GET' && !sent && !auth.isAdmin(req)) {
+  if (req.method === 'GET' && !sent && !(await access.whoIs(req)).owner) {
     await builds.countView(req.build.id).catch((err) => console.error(err)); // never block the page over the count
   }
   res.set('Accept-CH', DEVICE_HINTS);
@@ -452,7 +577,7 @@ app.get('/b/:id/download', shared, async (req, res) => {
   const extension = EXTENSION[build.platform];
   // Resumed downloads ask for later ranges; count only the start.
   if (req.method === 'GET' && /^(bytes=0-)?$/.test(req.get('range') ?? '')) {
-    const visit = { ...deviceOf(req.headers, { code: req.query.device, os: req.query.os }), ...(config.hosted && placeOf(req.headers)) };
+    const visit = { ...deviceOf(req.headers, { code: req.query.device, os: req.query.os }), ...(config.hosted && placeOf(req.headers)), email: auth.installerOf(build, req.query.by) ?? (await access.whoIs(req)).email };
     const saved = await Promise.allSettled([builds.countDownload(build.id), builds.recordVisit(build, visit)]);
     for (const { reason } of saved) if (reason) console.error(reason); // never block an install over the count
   }
@@ -468,14 +593,14 @@ app.get('/b/:id/download', shared, async (req, res) => {
   res.sendFile(builds.fileKey(build.id), { root: builds.store.root });
 });
 
-app.get('/b/:id/icon', shared, async (req, res, next) => {
+app.get('/b/:id/icon', listed, async (req, res, next) => {
   const file = req.build.has_icon && (await builds.getIcon(req.build.id));
   if (!file) return next();
   const type = { 0x89: 'png', 0xff: 'jpeg', 0x3c: 'svg+xml' }[file[0]] ?? 'webp';
   res.type(`image/${type}`).send(file);
 });
 
-app.get('/b/:id/qr.svg', shared, async (req, res) => {
+app.get('/b/:id/qr.svg', listed, async (req, res) => {
   res.type('svg').send(await qrCode(`${baseUrl(req)}/b/${req.build.id}`));
 });
 
@@ -484,7 +609,8 @@ app.get('/b/:id/manifest.plist', shared, (req, res, next) => {
   if (build.platform !== 'ios') return next();
   // iOS says which device this is now, but may not when it fetches the build itself.
   const device = installer(req.get('user-agent'));
-  const about = device ? `&device=${device.code}&os=${device.os}` : '';
+  const by = auth.installerOf(build, req.query.by) ? `&by=${req.query.by}` : '';
+  const about = `${device ? `&device=${device.code}&os=${device.os}` : ''}${by}`;
   const url = `${baseUrl(req)}/b/${build.id}/download?t=${auth.installToken(build)}${about}`;
   res.type('text/xml').send(
     plist.build({

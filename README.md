@@ -22,6 +22,8 @@ For the admin:
 - Downloads of each build by device model, system version and approximate place, with a globe (places only on Vercel)
 - A bell that shows builds uploaded without logging in, until an admin opens them
 - Teams that new links are emailed to
+- Company sign-in with Google, with the roles Admin, Manager, Developer and Tester. Admins choose what each role can see and do, and can preview the site as any of them
+- A list of the builds shared with them for testers who sign in
 - Deleting one or several builds, and a bar showing how much storage is used
 
 ## Run it
@@ -36,7 +38,9 @@ npm install
 npm start
 ```
 
-Open http://localhost:3000. The public homepage is at `/`, and anyone who can open it can upload. All builds are listed at `/admin`, which asks for the admin password. The first start creates an admin password and saves it as `ADMIN_PASSWORD` in `.env`. Change it there and restart; that also signs everyone out.
+Open http://localhost:3000. The public homepage is at `/`, and anyone who can open it can upload. All builds are listed at `/admin`, which asks for the admin password. The first start creates an admin password and saves it as `ADMIN_PASSWORD` in `.env`. Change it there and restart; that also ends every sign-in made with the old one.
+
+To let colleagues sign in with their own Google accounts instead, log in as the admin and open **People**, which lists the steps and the exact address to give Google. Add that address once for http://localhost:3000 and once for the live site. New people start as Testers. What each role can do is chosen under **Roles & Permissions** (the defaults are in `lib/roles.js`).
 
 On your own computer, share links use its Wi-Fi address, so phones on the same network can open them. Settings are described in `.env.example`.
 

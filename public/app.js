@@ -307,7 +307,7 @@ function filterBuilds() {
   for (const row of document.querySelectorAll('.builds tbody tr')) {
     row.hidden = !row.textContent.toLowerCase().includes(query) || !inChip(row) || (label !== '' && ![`type:${row.dataset.type}`, `tag:${row.dataset.tag}`, `client:${row.dataset.client}`].includes(label));
     if (!row.hidden) shown++;
-    else row.querySelector('[name=id]').checked = false; // never delete what can't be seen
+    else if (row.querySelector('[name=id]')) row.querySelector('[name=id]').checked = false; // never delete what can't be seen
   }
   for (const chip of document.querySelectorAll('[data-filter]')) chip.setAttribute('aria-pressed', chip.dataset.filter === chosen);
   updatePicked();

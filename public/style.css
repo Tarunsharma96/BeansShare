@@ -168,7 +168,16 @@ textarea { resize: vertical; }
 .secret button:hover { color: var(--link); background: none; }
 .secret [type=password] + button .lucide:last-child, .secret [type=text] + button .lucide:first-child { display: none; }
 .check { display: flex; align-items: center; gap: 8px; font-weight: 400; }
-.check input { width: 18px; min-height: 18px; accent-color: var(--blue); }
+.check:not(.switch) input, .pick input { appearance: none; flex: none; position: relative; width: 22px; height: 22px; min-height: 0; margin: 0; padding: 0; background: var(--bg); border: 2px solid var(--hint); border-radius: 50%; cursor: pointer; transition: background-color 0.15s, border-color 0.15s; }
+:is(.check:not(.switch), .pick) input:hover { border-color: var(--blue); }
+:is(.check:not(.switch), .pick) input:is(:checked, :indeterminate) { background: var(--blue); border-color: var(--blue); }
+:is(.check:not(.switch), .pick) input::after { content: ''; position: absolute; top: 2px; left: 6px; width: 6px; height: 10px; border: solid #fff; border-width: 0 2px 2px 0; opacity: 0; transform: rotate(45deg) scale(0.5); transition: opacity 0.15s, transform 0.15s; }
+:is(.check:not(.switch), .pick) input:checked::after { opacity: 1; transform: rotate(45deg); }
+:is(.check:not(.switch), .pick) input:indeterminate::after { top: 8px; left: 4px; width: 10px; height: 0; border-width: 0 0 2px; opacity: 1; transform: none; }
+@media (forced-colors: active) { /* these colours are dropped there, so the browser draws the box */
+  :is(.check:not(.switch), .pick) input { appearance: auto; }
+  :is(.check:not(.switch), .pick) input::after { content: none; }
+}
 .choices { margin: 20px 0 0; padding: 0; border: 0; }
 .choices legend { margin-bottom: 8px; padding: 0; font-size: 14px; font-weight: 500; color: var(--heading); }
 .choices .check { display: inline-flex; min-height: 40px; vertical-align: top; margin: 0 8px 8px 0; padding: 0 14px; border: 1px solid var(--line); border-radius: 99px; cursor: pointer; }
@@ -452,6 +461,7 @@ progress::-moz-progress-bar { background: var(--blue); }
 .sidebar :focus-visible { outline-color: #fff; }
 .heading { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
 .heading h1 { flex: 1 1 auto; }
+.heading + .intro { margin: 8px 0 24px; }
 .app .uploader { margin-top: 24px; }
 .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; margin: 28px 0 24px; }
 .stats.five { grid-template-columns: repeat(6, minmax(0, 1fr)); } /* three cards, then two wider ones */
@@ -568,10 +578,9 @@ progress::-moz-progress-bar { background: var(--blue); }
 .chips .lucide { color: var(--error); }
 /* Lies over the table's headings: a lone checkbox until something is ticked, then the actions. */
 #builds-form { position: relative; }
-.bulk { position: absolute; z-index: 1; inset: 0 0 auto; display: flex; align-items: center; gap: 16px; height: 52px; padding: 0 20px 0 21px; border-radius: 15px 15px 0 0; pointer-events: none; }
+.bulk { position: absolute; z-index: 1; inset: 0 0 auto; display: flex; align-items: center; gap: 16px; height: 52px; padding: 0 20px 0 19px; border-radius: 15px 15px 0 0; pointer-events: none; }
 .bulk > * { pointer-events: auto; }
 .bulk .check { flex: none; margin: 0; font-size: 14px; font-weight: 500; cursor: pointer; }
-.bulk .check input { margin: 0; cursor: pointer; }
 .bulk .check span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .bulk #picked { font-size: 14px; font-weight: 600; color: var(--link-dark); }
 .bulk button { min-height: 36px; margin-left: auto; }
@@ -580,7 +589,6 @@ progress::-moz-progress-bar { background: var(--blue); }
 .bulk:has(button:enabled) { background: var(--tint-strong); pointer-events: auto; }
 .builds .pick { width: 1px; padding-right: 0; }
 .pick label { position: relative; z-index: 1; display: grid; place-items: center; width: 36px; height: 36px; margin: 0 -4px 0 -9px; cursor: pointer; }
-.pick input { width: 18px; min-height: 18px; accent-color: var(--blue); cursor: pointer; }
 .builds tr:has(.pick :checked) { background: var(--tint); }
 #deleted { margin: 20px 0 0; }
 .builds [data-copy] { min-width: 128px; }
@@ -730,10 +738,10 @@ progress::-moz-progress-bar { background: var(--blue); }
   .app-cell + td { grid-column: 2; }
   .copy { grid-column: 5; grid-row: 1; width: auto; }
   .version span { display: none; }
-  .count { grid-column: 4 / -1; }
+  td.count { grid-column: 4 / -1; }
   .ends:not(.over) .left::before { content: 'Expires in: '; font-weight: 400; color: var(--body); }
   .ends progress { width: 160px; }
-  .count::before { content: 'Downloads: '; color: var(--body); }
+  td.count::before { content: 'Downloads: '; color: var(--body); }
 }
 @container (max-width: 620px) {
   .heading > * { flex: 1 1 100%; width: 100%; }
@@ -759,10 +767,120 @@ progress::-moz-progress-bar { background: var(--blue); }
   .app-cell { flex: 1 1 calc(100% - 60px); }
   .copy { display: flex; flex: 1 1 100%; order: 4; }
   .copy [data-copy] { flex: 1; }
-  .version, .count { order: 2; }
-  .count { margin-left: auto; }
+  .version, td.count { order: 2; }
+  td.count { margin-left: auto; }
   .builds tbody .ends { order: 3; display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; justify-content: space-between; }
   .ends progress { order: 1; width: 100%; margin: 8px 0 0; }
+}
+
+/* Signing in */
+.google { gap: 12px; color: var(--heading); background: var(--bg); border: 1px solid var(--line); }
+.google:hover { background: var(--grey); }
+.google svg { width: 20px; height: 20px; }
+.box .google { margin-top: 20px; }
+.other-way { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+.other-way summary { width: fit-content; font-size: 15px; font-weight: 500; color: var(--link); cursor: pointer; }
+.box form .wide { margin-top: 20px; }
+.sidebar .signed-in { margin: 10px 0 0; padding: 0 14px; font-size: 13px; color: #94a3b8; }
+.signed-in span { display: block; overflow: hidden; font-weight: 500; color: #cbd5e1; text-overflow: ellipsis; white-space: nowrap; }
+
+/* An admin seeing the site as another role */
+.preview-bar { position: sticky; z-index: 4; top: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 18px; padding: 10px 20px; color: var(--heading); background: var(--tint-strong); border-bottom: 1px solid var(--blue); }
+.preview-bar p { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 15px; color: inherit; }
+.preview-bar .lucide { flex: none; width: 19px; height: 19px; }
+.app main:has(> .preview-bar) { padding-top: 0; }
+.app .preview-bar { margin-bottom: 36px; }
+
+/* People and Permissions */
+.access { max-width: 1040px; }
+.access > .hint { max-width: none; margin-top: 20px; }
+/* Each role has its own colour, on both pages */
+.role-admin { --role: #c2410c; --role-tint: #fff7ed; --role-line: #fed7aa; }
+.role-manager { --role: #7e22ce; --role-tint: #faf5ff; --role-line: #e9d5ff; }
+.role-developer { --role: #1d4ed8; --role-tint: #eff6ff; --role-line: #bfdbfe; }
+.role-tester { --role: #15803d; --role-tint: #f0fdf4; --role-line: #bbf7d0; }
+[data-theme=dark] .role-admin { --role: #fdba74; --role-tint: #43230f; --role-line: #7c3a12; }
+[data-theme=dark] .role-manager { --role: #d8b4fe; --role-tint: #3b2160; --role-line: #5f3a94; }
+[data-theme=dark] .role-developer { --role: #93c5fd; --role-tint: #1c2f55; --role-line: #2f4f8a; }
+[data-theme=dark] .role-tester { --role: #86efac; --role-tint: #14352a; --role-line: #22604a; }
+.tile { display: grid; flex: none; place-items: center; width: 46px; height: 46px; color: var(--role, var(--link)); background: var(--role-tint, var(--tint)); border: 1px solid var(--role-line, var(--tint-line)); border-radius: 14px; }
+.tile .lucide { width: 23px; height: 23px; }
+.page-head { display: flex; align-items: flex-start; gap: 18px; margin-bottom: 28px; }
+.page-head .tile { width: 56px; height: 56px; color: #fff; background: linear-gradient(135deg, #2563eb, #6366f1); border: 0; border-radius: 16px; }
+.page-head .tile .lucide { width: 28px; height: 28px; }
+.page-head p { max-width: 68ch; margin: 4px 0 0; }
+.access .saved { position: fixed; z-index: 6; right: 24px; bottom: 24px; max-width: calc(100vw - 48px); margin: 0; padding: 12px 18px; font-size: 15px; font-weight: 500; color: var(--heading); background: var(--tint-strong); border: 1px solid var(--blue); border-radius: 12px; box-shadow: var(--lift); } /* over the page, so nothing moves under a finger */
+.access .failed { color: var(--error); background: var(--red-tint); border-color: var(--red-line); }
+.role-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; margin-bottom: 22px; }
+.role-card { position: relative; padding: 24px 20px 20px; overflow: hidden; }
+.role-card::before { content: ''; position: absolute; inset: 0 0 auto; height: 4px; background: var(--role); }
+.role-name { display: flex; align-items: center; gap: 14px; }
+.role-name h2 { flex: 1; min-width: 0; }
+.enabled { padding: 3px 10px; font-size: 13px; font-weight: 600; white-space: nowrap; color: var(--role); background: var(--role-tint); border-radius: 99px; }
+.role-card > p { margin: 14px 0 0; font-size: 14px; }
+.settings-head { margin: 30px 0 14px; }
+.app .role-card h2 { font-size: 18px; }
+.role-card .count { margin: 16px 0 8px; }
+.count b { font-size: 26px; color: var(--role); }
+.role-card progress { height: 7px; background: var(--role-line); }
+.role-card progress::-webkit-progress-bar { background: var(--role-line); }
+.role-card progress::-webkit-progress-value { background: var(--role); }
+.role-card progress::-moz-progress-bar { background: var(--role); }
+.role-card button { width: 100%; margin-top: 18px; }
+.role-card button:hover { color: var(--role); background: var(--role-tint); border-color: var(--role-line); }
+.table-card { position: relative; overflow: hidden; }
+.permissions { width: 100%; border-collapse: collapse; }
+.permissions th { padding: 14px 20px; text-align: left; }
+.table-card:has(.permissions) { overflow: clip; } /* hidden would stop the role names from staying on top */
+.permissions thead th { position: sticky; z-index: 2; top: var(--above, 0px); font-size: 14px; font-weight: 600; color: var(--body); background: var(--bg); box-shadow: inset 0 -1px var(--line); }
+.permissions thead [class] { width: 116px; padding-inline: 8px; text-align: center; color: var(--role); }
+.permissions tr + tr :is(th, td) { border-top: 1px solid var(--line); }
+.permissions tbody th { font-size: 16px; font-weight: 600; color: var(--heading); }
+.permissions tbody th span { display: block; margin-top: 2px; font-size: 14px; font-weight: 400; color: var(--body); }
+.permissions td { width: 116px; padding-inline: 8px; text-align: center; }
+.permissions .group th { padding-block: 14px; font-size: 17px; background: var(--grey); }
+.permissions .group th > div { display: flex; align-items: flex-start; gap: 12px; }
+.permissions tbody + tbody .group th { border-top: 1px solid var(--line); }
+.permissions .group .lucide { flex: none; width: 21px; height: 21px; margin-top: 3px; color: var(--link); }
+.permissions tr:not(.group):hover { background: var(--grey); }
+.permissions .switch { justify-content: center; margin: 0 auto; }
+.permissions .switch input:checked { background: var(--role); }
+[data-theme=dark] .permissions .switch input:checked::after { background: #0f172a; }
+.people-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 18px; }
+.chips [class^=role-]:hover { border-color: var(--role); }
+.chips [class^=role-][aria-pressed=true] { color: var(--role); background: var(--role-tint); border-color: var(--role); }
+.people { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 18px; margin: 0; padding: 0; list-style: none; }
+.people[hidden], .people [hidden] { display: none; }
+.people .card { display: flex; flex-direction: column; justify-content: space-between; gap: 18px; padding: 20px; transition: border-color 0.15s, box-shadow 0.15s; }
+.people .card:hover { border-color: var(--role); box-shadow: var(--lift); }
+.who-person { display: flex; align-items: flex-start; gap: 14px; }
+.initials { display: grid; flex: none; place-items: center; width: 50px; height: 50px; font-size: 17px; font-weight: 700; color: var(--role); background: var(--role-tint); border: 1px solid var(--role-line); border-radius: 50%; }
+.people .about { display: grid; flex: 1; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+.people .about strong { font-size: 16px; color: var(--heading); }
+.people .about b { display: inline-flex; align-items: center; gap: 5px; width: fit-content; margin-top: 4px; padding: 2px 10px; font-size: 13px; font-weight: 600; color: var(--error); background: var(--red-tint); border-radius: 99px; }
+.about b .lucide { width: 14px; height: 14px; }
+.people .blocked .initials { filter: grayscale(1); opacity: 0.6; }
+.people select { width: auto; min-height: 40px; font-size: 14px; font-weight: 600; color: var(--role); background-color: var(--role-tint); border-color: var(--role-line); border-radius: 99px; }
+.people option { color: var(--heading); background: var(--bg); }
+.setup { margin-bottom: 24px; padding: clamp(20px, 3.5vw, 32px); }
+.setup ol { margin: 14px 0 0; padding-left: 22px; }
+.setup li + li { margin-top: 10px; }
+.setup code { font: 500 14px ui-monospace, monospace; color: var(--heading); overflow-wrap: anywhere; }
+.setup .address { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 6px; }
+.whats-new { margin-top: 24px; padding: 24px; }
+.whats-new p { margin-top: 8px; color: var(--heading); white-space: pre-wrap; overflow-wrap: anywhere; }
+.devices li .by { font-weight: 500; color: var(--link); overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .page-head .tile { display: none; }
+  .role-cards { grid-template-columns: 1fr; gap: 12px; }
+  .people { grid-template-columns: 1fr; }
+  .people-tools .search { width: 100%; }
+  .permissions th { padding-inline: 14px 6px; }
+  .permissions tbody th { font-size: 15px; }
+  .permissions tbody th span { font-size: 13px; }
+  .permissions td { width: 62px; padding-inline: 2px; }
+  .permissions thead th { padding-top: 18px; }
+  .permissions thead [class] { width: 62px; padding-inline: 2px; font-size: 11px; }
 }
 
 /* Teams */
@@ -813,7 +931,6 @@ progress::-moz-progress-bar { background: var(--blue); }
 }
 .addresses li:has(.check :checked) { background: var(--tint); }
 .addresses .check { flex: 1 1 200px; margin: 0; font-size: 15px; cursor: pointer; }
-.addresses .check input { flex: none; }
 .addresses li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; padding: 7px 10px 7px 16px; color: var(--heading); }
 .addresses li + li { border-top: 1px solid var(--line); }
 .addresses li > span { flex: 1 1 200px; }
@@ -848,6 +965,7 @@ progress::-moz-progress-bar { background: var(--blue); }
   .app { display: block; }
   .sidebar { z-index: 10; flex-direction: row; align-items: center; justify-content: space-between; height: 64px; padding: 0 20px; }
   .sidebar .brand { padding: 0; }
+  .permissions { --above: 60px; } /* just under the 64px bar, so no gap shows between them */
   .notify { position: static; margin: 0 8px 0 auto; }
   #notices { position: fixed; top: 72px; left: auto; right: 12px; width: min(380px, calc(100vw - 24px)); }
   .sidebar .menu-button { display: inline-flex; color: #fff; background: none; border-color: rgb(255 255 255 / 25%); }

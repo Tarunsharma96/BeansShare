@@ -16,6 +16,7 @@ import { createR2Store } from '../lib/store-r2.js';
 import { placeName, withRegions } from '../lib/places.js';
 import { decode, findAddresses } from '../public/addresses.js';
 import { decodeVisit, deviceOf, encodeVisit, installer, placeOf } from '../lib/visits.js';
+import { startGoogle } from './google-server.js';
 import { startMailServer } from './mail-server.js';
 
 // Runs on local storage. To run against S3-compatible storage instead, set the
@@ -34,6 +35,7 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shareapk-'));
 const store = r2 ? createR2Store(r2) : createDiskStore(dataDir);
 let server;
 let mail;
+let google;
 let cookie;
 
 const call = (url, options = {}) => fetch(base + url, { redirect: 'manual', ...options });
@@ -58,13 +60,16 @@ async function upload(name, body = fs.readFileSync(fixture(name)), size = body.l
 /** Gets a file the way a phone does, following the redirect to storage. */
 const get = (url, options) => call(url, { redirect: 'follow', ...options });
 const leftovers = async () => (await Promise.all(['meta/', 'pending/', 'files/', 'icons/', 'feedback/'].map((p) => store.list(p)))).flat();
-const cookieOf = (res) => res.headers.get('set-cookie').split(';')[0];
+const cookieOf = (res) => res.headers.getSetCookie().map((each) => each.split(';')[0]).find((each) => !each.endsWith('='));
 
 before(async () => {
   mail = await startMailServer();
+  google = await startGoogle();
   server = spawn(process.execPath, ['server.js'], {
     cwd: path.join(import.meta.dirname, '..'),
     env: { ...process.env, PORT: port, DATA_DIR: dataDir, ADMIN_PASSWORD: 'test-only', CRON_SECRET: 'test-cron', PUBLIC_URL: 'https://builds.example.com', MAX_UPLOAD_MB: '25', VISITOR_MAX_UPLOAD_MB: '10', VISITOR_LINK_DAYS: '5', MAX_STORAGE_GB: '0.04',
+      // Always the pretend Google, for the same reason.
+      GOOGLE_CLIENT_ID: 'test-client', GOOGLE_CLIENT_SECRET: 'test-secret', GOOGLE_TEST_SERVER: google.url, COMPANY_DOMAIN: 'example.com',
       // Always the pretend server, whatever account .env has.
       SMTP_HOST: '127.0.0.1', SMTP_PORT: mail.port, SMTP_USER: 'builds@example.com', SMTP_PASSWORD: 'mail-test', MAIL_FROM: 'builds@example.com' },
     stdio: ['ignore', 'pipe', 'inherit'],
@@ -81,6 +86,7 @@ before(async () => {
 after(() => {
   server.kill();
   mail.close();
+  google.close();
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
@@ -157,7 +163,7 @@ test('managing builds needs the admin password', async () => {
   await admin(`/admin/${id}/delete`, { method: 'POST' });
   assert.equal((await call('/admin/login', post({ password: 'wrong' }))).status, 401);
   assert.equal((await call('/admin', { headers: { cookie: 'session=99999999999999.forged' } })).headers.get('set-cookie'), null);
-  assert.match(await (await call('/admin', { headers: { cookie: 'session=99999999999999.forged' } })).text(), /Admin login/);
+  assert.match(await (await call('/admin', { headers: { cookie: 'session=99999999999999.forged' } })).text(), /Use the admin password/);
 });
 
 test('anyone can upload, within a daily limit', async () => {
@@ -1090,4 +1096,270 @@ test('the admin can link a build to its Basecamp tickets', async () => {
   const theirs = await share(fields([ticket]), call);
   assert.deepEqual(await buttons(theirs), []);
   for (const each of [id, theirs]) await admin(`/admin/${each}/delete`, { method: 'POST' });
+});
+
+/** Signs in the way a browser does, as whoever `claims` says, and returns the last answer. */
+async function comeBack(claims, change = (query) => query) {
+  const start = await call('/auth/google');
+  const to = new URL(start.headers.get('location'));
+  const code = google.approve(claims, to.searchParams);
+  const query = change({ code, state: to.searchParams.get('state') });
+  return call(`/auth/google/callback?${new URLSearchParams(query)}`, { headers: { cookie: cookieOf(start) } });
+}
+async function signInAs(email, claims) {
+  const res = await comeBack({ email, name: email.split('@')[0], hd: 'example.com', ...claims });
+  assert.equal(res.headers.get('location'), '/admin', await res.text());
+  const session = res.headers.getSetCookie().find((each) => each.startsWith('person=')).split(';')[0];
+  return (url, options = {}) => call(url, { ...options, headers: { cookie: session, ...options.headers } });
+}
+const text = async (res) => (await res).text();
+const allow = async (role, permission, on) => assert.equal((await admin('/admin/permissions', post({ role, permission, on: on ? '1' : '' }))).status, 204);
+const makeRole = async (email, role) => assert.equal((await admin('/admin/people', post({ email, role }))).status, 204);
+
+test('only verified accounts of the company can sign in with Google', async () => {
+  const start = await call('/auth/google');
+  const to = new URL(start.headers.get('location'));
+  assert.equal(to.searchParams.get('redirect_uri'), 'https://builds.example.com/auth/google/callback');
+  assert.match(start.headers.get('set-cookie'), /HttpOnly/);
+  assert.match(await text(call('/admin')), /href="\/auth\/google"/);
+
+  const good = { email: 'Ann@example.com', name: 'Ann', hd: 'example.com' };
+  const refused = async (res, reason) => {
+    assert.equal(res.status, 403);
+    assert.match(await res.text(), reason);
+    assert.ok(!res.headers.getSetCookie().some((each) => each.startsWith('person=')));
+  };
+  await refused(await comeBack({ ...good, email: 'ann@gmail.com', hd: undefined }), /Use your @example\.com Google account/);
+  await refused(await comeBack({ ...good, hd: undefined }), /Use your @example\.com/); // a personal account with a company address
+  await refused(await comeBack({ ...good, email: 'ann@evil-example.com' }), /Use your @example\.com/);
+  await refused(await comeBack({ ...good, email_verified: false }), /Use your @example\.com/);
+  await refused(await comeBack({ ...good, aud: 'another-site' }), /couldn’t confirm/);
+  await refused(await comeBack({ ...good, nonce: 'replayed' }), /couldn’t confirm/);
+  await refused(await comeBack({ ...good, exp: 1 }), /couldn’t confirm/);
+  await refused(await comeBack(good, (query) => ({ ...query, state: 'forged' })), /another browser/);
+  await refused(await comeBack(good, (query) => ({ ...query, code: 'made-up' })), /couldn’t confirm/);
+  await refused(await comeBack(good, () => ({ error: 'access_denied' })), /cancelled/);
+  assert.deepEqual(await store.list('people/'), []);
+
+  const ann = await signInAs('Ann@example.com');
+  assert.match(await text(ann('/admin')), /ann@example\.com/);
+  const forged = `person=${Buffer.from('boss@example.com').toString('base64url')}.99999999999999.forged`;
+  assert.match(await text(call('/admin', { headers: { cookie: forged } })), /Sign in with Google/);
+});
+
+test('testers see only the builds shared with them, and nothing they aren’t allowed to', async () => {
+  const ann = await signInAs('ann@example.com');
+  const team = (await admin('/admin/teams', post({ name: 'Role test' }))).headers.get('location').split('#')[1];
+  await admin(`/admin/teams/${team}`, post({ emails: 'ann@example.com' }));
+  const settings = { type: 'custom', tag: 'Secret label', for_client: '1', client: 'Acme', notes: 'Try the map', ticket_link: ['https://3.basecamp.com/1/todos/2'], ticket_name: ['Fix the map'], password: 'maps' };
+  const { id } = await (await upload('app.apk', undefined, undefined, { ...settings, teams: [team] })).json();
+  const other = await (await upload('app.ipa', undefined, undefined, { teams: [] })).json();
+  try {
+    const list = await text(ann('/admin'));
+    assert.match(list, /<h1>My builds<\/h1>/);
+    assert.ok(list.includes(id) && !list.includes(other.id));
+    assert.doesNotMatch(list, /Secret label|Acme|Total builds|data-downloads|name="only"|class="bell"|Upload Build|Tester Teams|\/admin\/people/);
+    const page = await text(ann(`/admin/${id}`));
+    assert.match(page, /Try the map/);
+    assert.match(page, /Fix the map/);
+    assert.match(page, new RegExp(`/b/${id}/qr\\.svg`));
+    assert.doesNotMatch(page, /Link settings|Delete build|Acme|id="devices"|<h2>Feedback|\d downloads/);
+    assert.equal((await ann(`/b/${id}/qr.svg`)).status, 200, 'the code in their list, though the link has a password');
+    assert.equal((await ann(`/b/${id}`)).status, 401, 'opening it still takes the password');
+
+    // Typing the address of something that's hidden doesn't help.
+    assert.equal((await ann(`/admin/${other.id}`)).status, 404);
+    for (const [url, options] of [['/admin/teams'], ['/admin/people'], ['/admin/permissions'], ['/admin/apps/anything'],
+      [`/admin/${id}`, post({ notes: 'changed' })], [`/admin/${id}/delete`, post({})], ['/admin/delete', post({ id })], ['/admin/teams', post({ name: 'Mine' })],
+      ['/admin/people', post({ email: 'ann@example.com', role: 'admin' })], ['/admin/permissions', post({ role: 'tester', permission: 'all', on: '1' })], ['/admin/preview', post({ role: 'manager' })]]) {
+      assert.equal((await ann(url, options)).status, 403, url);
+    }
+    assert.equal((await ann('/admin/notifications')).status, 401);
+    assert.equal((await upload('app.apk', undefined, undefined, {}, ann)).status, 422);
+    assert.match(await text(ann('/')), /Your role can’t upload builds/);
+    assert.match(await text(admin(`/admin/${id}`)), /Try the map/, 'unchanged');
+
+    // Each switch takes effect on the next page.
+    for (const [permission, shown] of [['details', /Try the map/], ['tickets', /Fix the map/], ['qr', /qr\.svg|Copy link/]]) {
+      await allow('tester', permission, false);
+      assert.doesNotMatch(await text(ann(`/admin/${id}`)), shown, permission);
+      await allow('tester', permission, true);
+      assert.match(await text(ann(`/admin/${id}`)), shown, permission);
+    }
+    await allow('tester', 'all', true);
+    assert.ok((await text(ann('/admin'))).includes(other.id));
+    await allow('tester', 'all', false);
+
+    // Deleting covers only what's in their list.
+    await allow('tester', 'delete', true);
+    assert.equal((await ann('/admin/delete', post({ id: other.id }))).headers.get('location'), '/admin?deleted=0');
+    assert.equal((await ann(`/admin/${other.id}/delete`, post({}))).status, 404);
+    await allow('tester', 'delete', false);
+
+    // Leaving the team takes the build off their list, and an admin can share it with a team again.
+    await admin(`/admin/teams/${team}/change`, post({ address: 'ann@example.com', action: 'remove' }));
+    assert.ok(!(await text(ann('/admin'))).includes(id));
+    await admin(`/admin/teams/${team}`, post({ emails: 'ann@example.com' }));
+    await admin(`/admin/${id}`, post({ expires: '3', sharing: '1' }));
+    assert.ok(!(await text(ann('/admin'))).includes(id));
+    await admin(`/admin/${id}`, post({ expires: '3', sharing: '1', teams: team }));
+    assert.ok((await text(ann('/admin'))).includes(id));
+  } finally {
+    await admin('/admin/delete', { method: 'POST', body: new URLSearchParams([['id', id], ['id', other.id]]) });
+    await admin(`/admin/teams/${team}/delete`, post({}));
+  }
+});
+
+test('a build emailed to a colleague is in their list, without their address being stored', async () => {
+  const ann = await signInAs('ann@example.com');
+  const { id, emailKey } = await (await upload('app.apk', undefined, undefined, {}, call)).json();
+  assert.equal((await call(`/api/builds/${id}/email`, sendJson({ key: emailKey, emails: ['ann@example.com', 'someone@elsewhere.org'] }))).status, 200);
+  assert.ok((await text(ann('/admin'))).includes(id));
+  const saved = String((await store.get(`meta/${id}.json`)).body);
+  assert.doesNotMatch(saved, /ann@|elsewhere/);
+  assert.equal(JSON.parse(saved).shared_with.length, 1);
+  await admin(`/admin/${id}/delete`, post({}));
+});
+
+test('developers can upload and edit, and keep what the form didn’t show them', async () => {
+  const dev = await signInAs('dev@example.com');
+  await makeRole('dev@example.com', 'developer');
+  const { id, url } = await (await upload('app.apk', undefined, undefined, { type: 'bug', ticket_link: ['https://3.basecamp.com/1/todos/2'], ticket_name: ['Fix the map'] }, dev)).json();
+  assert.equal(url, `/admin/${id}`);
+  const page = await text(dev(`/admin/${id}`));
+  assert.match(page, /Link settings/);
+  assert.match(page, /<dt>Downloads<\/dt>/);
+  assert.doesNotMatch(page, /id="devices"|Countries|Delete build/);
+  const list = await text(dev('/admin'));
+  assert.match(list, /<h1>Builds<\/h1>/);
+  assert.doesNotMatch(list, /name="only"|\/admin\/teams/);
+  assert.equal((await dev(`/admin/${id}/delete`, post({}))).status, 403);
+  await allow('developer', 'tickets', false);
+  assert.equal((await dev(`/admin/${id}`, post({ notes: 'By Dev', expires: '3' }))).status, 302);
+  await allow('developer', 'tickets', true);
+  const after = await text(admin(`/admin/${id}`));
+  assert.match(after, /By Dev/);
+  assert.match(after, /Fix the map/);
+  await admin(`/admin/${id}/delete`, post({}));
+});
+
+test('managers also see devices and look after the teams, but can’t delete', async () => {
+  const max = await signInAs('max@example.com');
+  await makeRole('max@example.com', 'manager');
+  const { id } = await (await upload('app.apk')).json();
+  const page = await text(max(`/admin/${id}`));
+  assert.match(page, /id="devices"/);
+  assert.doesNotMatch(page, /Delete build/);
+  assert.equal((await max('/admin/teams')).status, 200);
+  assert.equal((await max('/admin/people')).status, 200);
+  assert.equal((await max('/admin/permissions')).status, 403);
+  assert.equal((await max('/admin/teams/visitors', post({ visitors: '1' }))).status, 403);
+  // Looking after people doesn't let them make an admin, or touch one.
+  await signInAs('zoe@example.com');
+  assert.equal((await max('/admin/people', post({ email: 'zoe@example.com', role: 'admin' }))).status, 422);
+  assert.equal((await max('/admin/people', post({ email: 'zoe@example.com', role: 'developer' }))).status, 204);
+  await makeRole('zoe@example.com', 'admin');
+  assert.equal((await max('/admin/people', post({ email: 'zoe@example.com', role: 'tester' }))).status, 422);
+  assert.equal((await max('/admin/people', post({ email: 'zoe@example.com', blocked: '1' }))).status, 422);
+  await makeRole('zoe@example.com', 'tester');
+  assert.equal((await max(`/admin/${id}/delete`, post({}))).status, 403);
+  await admin(`/admin/${id}/delete`, post({}));
+});
+
+test('each part of a build’s settings and of the teams has its own switch', async () => {
+  const kim = await signInAs('kim@example.com');
+  await makeRole('kim@example.com', 'developer');
+  const team = (await admin('/admin/teams', post({ name: 'Switch test' }))).headers.get('location').split('#')[1];
+  const { id } = await (await upload('app.apk', undefined, undefined, { notes: 'First', expires: '3', type: 'bug', password: 'maps', teams: [] })).json();
+  const saved = async () => JSON.parse((await store.get(`meta/${id}.json`)).body);
+  const before = await saved();
+  const change = { notes: 'Second', expires: '9', type: 'feature', remove_password: '1', sharing: '1', teams: team };
+  const switches = { edit: ['type', 'password_hash'], expiry: ['expires_at'], notes: ['notes'], send: ['shared_teams'] };
+  const only = async (key) => { for (const each of Object.keys(switches)) await allow('developer', each, each === key); };
+  try {
+    for (const [key, fields] of Object.entries(switches)) {
+      await only(key);
+      await store.put(`meta/${id}.json`, Buffer.from(JSON.stringify(before)));
+      assert.equal((await kim(`/admin/${id}`, post(change))).status, 302, key);
+      const after = await saved();
+      const changed = Object.values(switches).flat().filter((field) => JSON.stringify(after[field]) !== JSON.stringify(before[field]));
+      assert.deepEqual(changed.sort(), [...fields].sort(), key);
+    }
+    await only('none');
+    assert.equal((await kim(`/admin/${id}`, post(change))).status, 403);
+    assert.doesNotMatch(await text(kim(`/admin/${id}`)), /Link settings/);
+
+    // Without permission to send, no team gets an upload, even if the request names one.
+    const sent = await (await upload('app.apk', undefined, undefined, { teams: [team] }, kim)).json();
+    assert.deepEqual(JSON.parse((await store.get(`meta/${sent.id}.json`)).body).shared_teams, []);
+    await admin(`/admin/${sent.id}/delete`, post({}));
+
+    assert.equal((await kim('/admin/teams')).status, 403);
+    await allow('developer', 'viewTeams', true);
+    const page = await text(kim('/admin/teams'));
+    assert.match(page, /Switch test/);
+    assert.doesNotMatch(page, /action="\/admin\/teams/);
+    assert.equal((await kim(`/admin/teams/${team}`, post({ emails: 'a@example.com' }))).status, 403);
+    assert.equal((await kim(`/admin/teams/${team}/rename`, post({ name: 'Mine' }))).status, 403);
+    await allow('developer', 'members', true);
+    assert.equal((await kim(`/admin/teams/${team}`, post({ emails: 'a@example.com' }))).status, 302);
+    assert.equal((await kim(`/admin/teams/${team}/delete`, post({}))).status, 403);
+
+    assert.equal((await kim('/admin/notifications')).status, 200);
+    await allow('developer', 'notices', false);
+    assert.equal((await kim('/admin/notifications')).status, 401);
+  } finally {
+    for (const key of [...Object.keys(switches), 'notices']) await allow('developer', key, true);
+    for (const key of ['viewTeams', 'members']) await allow('developer', key, false);
+    await admin(`/admin/${id}/delete`, post({}));
+    await admin(`/admin/teams/${team}/delete`, post({}));
+  }
+});
+
+test('admins manage people, and can preview the other roles', async () => {
+  const bob = await signInAs('bob@example.com', { name: 'Bob <b>' });
+  const people = await text(admin('/admin/people'));
+  assert.match(people, /Bob &lt;b&gt;/);
+  assert.equal((await admin('/admin/people', post({ email: 'bob@example.com', role: 'owner' }))).status, 422);
+  assert.equal((await admin('/admin/people', post({ email: 'nobody@example.com', role: 'admin' }))).status, 422);
+  assert.equal((await admin('/admin/permissions', post({ role: 'admin', permission: 'all', on: '' }))).status, 422);
+  assert.equal((await admin('/admin/permissions', post({ role: 'tester', permission: '__proto__', on: '1' }))).status, 422);
+
+  await makeRole('bob@example.com', 'admin');
+  assert.equal((await bob('/admin/permissions')).status, 200);
+  assert.equal((await bob('/admin/people', post({ email: 'bob@example.com', role: 'tester' }))).status, 422, 'not their own role');
+
+  const preview = cookieOf(await admin('/admin/preview', post({ role: 'tester' })));
+  const asTester = (url, options = {}) => call(url, { ...options, headers: { cookie: `${cookie}; ${preview}` } });
+  assert.match(await text(asTester('/admin')), /seeing the site as a <strong>Tester/);
+  assert.equal((await asTester('/admin/permissions')).status, 403);
+  assert.match((await asTester('/admin/preview', post({ role: '' }))).headers.get('set-cookie'), /^preview=;/);
+  assert.match(await text(call('/admin', { headers: { cookie: preview } })), /Sign in with Google/, 'no way in by itself');
+  assert.ok((await call('/admin/login', post({ password: 'test-only' }))).headers.getSetCookie().some((each) => each.startsWith('preview=;')), 'logging in ends a preview');
+
+  await admin('/admin/people', post({ email: 'bob@example.com', blocked: '1' }));
+  assert.match(await text(bob('/admin')), /Sign in with Google/, 'signed out at once');
+  const again = await comeBack({ email: 'bob@example.com', name: 'Bob', hd: 'example.com' });
+  assert.equal(again.status, 403);
+  assert.match(await again.text(), /access has been turned off/);
+  await admin('/admin/people', post({ email: 'bob@example.com', blocked: '0' }));
+  assert.equal((await bob('/admin')).status, 200);
+});
+
+test('downloads show who was signed in, also when iOS installs without cookies', async () => {
+  const ann = await signInAs('ann@example.com');
+  const { id } = await (await upload('app.ipa')).json();
+  await ann(`/b/${id}/download`);
+  await call(`/b/${id}/download`);
+  const page = await text(ann(`/b/${id}`));
+  const manifestUrl = new URL(new URL(page.match(/href="(itms-services:[^"]+)"/)[1].replaceAll('&amp;', '&')).searchParams.get('url'));
+  const manifest = plist.parse(await text(call(manifestUrl.pathname + manifestUrl.search)));
+  const file = new URL(manifest.items[0].assets[0].url);
+  await call(file.pathname + file.search);
+  const forged = `${Buffer.from('boss@example.com').toString('base64url')}.99999999999999.forged`;
+  await call(`/b/${id}/download?by=${forged}`);
+  const devices = await text(admin(`/admin/${id}`));
+  assert.equal(devices.match(/class="by">ann@example\.com/g).length, 2);
+  assert.equal(devices.match(/class="by"/g).length, 2);
+  await admin(`/admin/${id}/delete`, post({}));
 });
