@@ -1386,7 +1386,7 @@ test('each part of a build’s settings and of the teams has its own switch', as
 
 /** Adds someone and returns the path of the link they choose a password with. */
 async function invite(email, role, by = admin) {
-  const res = await by('/admin/people/add', post({ name: email.split('@')[0], email, role, how: 'copy' }));
+  const res = await by('/admin/people/add', post({ first_name: email.split('@')[0], email, role, how: 'copy' }));
   assert.equal(res.status, 200, await res.clone().text());
   const { link } = await res.json();
   assert.match(link, /^https:\/\/builds\.example\.com\/password\//);
@@ -1402,13 +1402,13 @@ const signedIn = (res) => {
 const login = (email, password) => call('/login', post({ email, password }));
 
 test('someone the admin adds chooses a password with a link that works once', async () => {
-  const add = (fields, by = admin) => by('/admin/people/add', post({ name: 'Lee', email: 'lee@outside.org', role: 'tester', how: 'send', ...fields }));
-  for (const wrong of [{ name: ' ' }, { email: 'lee@' }, { email: '' }, { role: 'owner' }, { role: '__proto__' }]) assert.equal((await add(wrong)).status, 422);
+  const add = (fields, by = admin) => by('/admin/people/add', post({ first_name: ' Lee ', last_name: 'Van  Dam', email: 'lee@outside.org', role: 'tester', how: 'send', ...fields }));
+  for (const wrong of [{ first_name: ' ' }, { email: 'lee@' }, { email: '' }, { role: 'owner' }, { role: '__proto__' }]) assert.equal((await add(wrong)).status, 422);
   assert.equal((await add({}, call)).status, 302, 'only for those allowed');
 
   const before = mail.messages.length;
   const answer = await (await add({ email: ' Lee@Outside.org ' })).json();
-  assert.deepEqual(answer, { name: 'Lee', sent: true }, 'the link isn’t shown when it was emailed');
+  assert.deepEqual(answer, { name: 'Lee Van Dam', sent: true }, 'the link isn’t shown when it was emailed');
   assert.equal(mail.messages.length, before + 1);
   assert.deepEqual(mail.messages.at(-1).to, ['lee@outside.org']);
   assert.equal((await add()).status, 422, 'already there');
@@ -1498,7 +1498,7 @@ test('managers look after people, but never admins, and can’t take over an acc
   const mia = signedIn(await choose(await invite('mia@example.com', 'manager'), 'mia password'));
   await choose(await invite('ada@example.com', 'admin'), 'ada password');
   const link = (email, how) => mia('/admin/people/link', post({ email, how }));
-  assert.equal((await mia('/admin/people/add', post({ name: 'X', email: 'x@example.com', role: 'admin', how: 'copy' }))).status, 422);
+  assert.equal((await mia('/admin/people/add', post({ first_name: 'X', email: 'x@example.com', role: 'admin', how: 'copy' }))).status, 422);
   const path = await invite('dan@example.com', 'developer', mia);
   assert.equal((await link('dan@example.com', 'copy')).status, 200, 'not joined yet');
   const dan = signedIn(await choose(path, 'dan password'));
