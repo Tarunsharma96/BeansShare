@@ -278,6 +278,7 @@ if (document.querySelector('#deleted')) history.replaceState(null, '', location.
 // What's chosen above the list, kept when an upload refreshes it.
 let chosen = ''; // android, ios or expired
 let label = '';
+let uploader = '';
 let sort = 'newest';
 
 const inChip = (row) => (chosen === 'expired' ? row.dataset.ends <= Date.now() : !chosen || row.dataset.platform === chosen);
@@ -295,17 +296,23 @@ function sortBuilds() {
   document.querySelector('.builds tbody').append(...rows);
 }
 
-/** Shows the builds that match the chosen chip, the chosen label and the search. */
+/** Puts a menu back to what was chosen, or to everything if that's gone with the last build it was for. */
+function keepChoice(menu, value) {
+  if (!menu) return '';
+  menu.value = value;
+  if (menu.selectedIndex === -1) menu.value = '';
+  return menu.value;
+}
+
+/** Shows the builds that match the chosen chip, uploader and label, and the search. */
 function filterBuilds() {
   const query = (document.querySelector('#search')?.value ?? '').trim().toLowerCase(); // no search box until the page has loaded with builds
-  const menu = document.querySelector('#label-filter');
-  if (menu) menu.value = label;
-  if (menu?.selectedIndex === -1) menu.value = '';
-  label = menu?.value ?? ''; // the last build with this label may be gone
+  label = keepChoice(document.querySelector('#label-filter'), label);
+  uploader = keepChoice(document.querySelector('#uploader-filter'), uploader);
   document.querySelector('#sort').value = sort;
   let shown = 0;
   for (const row of document.querySelectorAll('.builds tbody tr')) {
-    row.hidden = !row.textContent.toLowerCase().includes(query) || !inChip(row) || (label !== '' && ![`type:${row.dataset.type}`, `tag:${row.dataset.tag}`, `client:${row.dataset.client}`].includes(label));
+    row.hidden = !row.textContent.toLowerCase().includes(query) || !inChip(row) || (uploader !== '' && row.dataset.by !== uploader) || (label !== '' && ![`type:${row.dataset.type}`, `tag:${row.dataset.tag}`, `client:${row.dataset.client}`].includes(label));
     if (!row.hidden) shown++;
     else if (row.querySelector('[name=id]')) row.querySelector('[name=id]').checked = false; // never delete what can't be seen
   }
@@ -316,8 +323,9 @@ function filterBuilds() {
 }
 document.addEventListener('input', (event) => {
   if (event.target.id === 'label-filter') label = event.target.value;
+  if (event.target.id === 'uploader-filter') uploader = event.target.value;
   if (event.target.id === 'sort') sort = event.target.value;
-  if (!['search', 'label-filter', 'sort'].includes(event.target.id)) return;
+  if (!['search', 'label-filter', 'uploader-filter', 'sort'].includes(event.target.id)) return;
   sortBuilds();
   filterBuilds();
 });
@@ -346,6 +354,7 @@ document.addEventListener('click', (event) => {
   if (!event.target.closest('[data-review]')) return;
   chosen = 'expired';
   label = '';
+  uploader = '';
   document.querySelector('#search').value = '';
   filterBuilds();
   const chip = document.querySelector('[data-filter=expired]');

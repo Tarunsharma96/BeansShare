@@ -38,7 +38,7 @@ npm install
 npm start
 ```
 
-Open http://localhost:3000. The public homepage is at `/`, and anyone who can open it can upload. All builds are listed at `/admin`, which asks for the admin password. The first start creates an admin password and saves it as `ADMIN_PASSWORD` in `.env`. Change it there and restart; that also ends every sign-in made with the old one.
+Open http://localhost:3000. The public homepage is at `/`, and anyone who can open it can upload. All builds are listed at `/admin`, which asks for the admin password. People with their own account sign in at `/login`. The first start creates an admin password and saves it as `ADMIN_PASSWORD` in `.env`. Change it there and restart; that also ends every sign-in made with the old one.
 
 To give someone an account, log in as the admin, open **People** and add them. They get a link to choose a password, by email if `SMTP_USER` and `SMTP_PASSWORD` are set, or from you. **Forgot password?** on the sign-in page needs email too. Set `PUBLIC_URL` if people reach the site at anything but its Wi-Fi address, since emailed links start with it.
 

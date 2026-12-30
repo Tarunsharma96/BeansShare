@@ -5,7 +5,7 @@ import express from 'express';
 import * as plist from 'plist';
 import QRCode from 'qrcode';
 import * as access from './lib/access.js';
-import { MAX_ACCOUNT_PASSWORD, deadLinkPage, forgotPage, loginPage, passwordPage, passwordProblem } from './lib/account-pages.js';
+import { MAX_ACCOUNT_PASSWORD, adminLoginPage, deadLinkPage, forgotPage, loginPage, passwordPage, passwordProblem } from './lib/account-pages.js';
 import * as auth from './lib/auth.js';
 import * as builds from './lib/builds.js';
 import { config, lanAddress } from './lib/config.js';
@@ -21,6 +21,7 @@ import { INFO_PAGES, infoPage } from './lib/info.js';
 import { MAX_PASSWORD } from './lib/link-fields.js';
 import { peoplePage, permissionsPage } from './lib/people-page.js';
 import { profilePage } from './lib/profile-page.js';
+import { findUploaders } from './lib/uploaders.js';
 import { teamsPage } from './lib/teams-page.js';
 import { noticeList, noticeOf } from './lib/notices.js';
 import { LIMITED, ROLES, changesBuilds, getsNotices, opensTeams } from './lib/roles.js';
@@ -67,7 +68,7 @@ function baseUrl(req) {
 /** Lets through only people who pass `test`. Someone who isn't signed in is asked to sign in first. */
 const only = (test) => async (req, res, next) => {
   const who = await access.whoIs(req);
-  if (!who.role) return res.redirect('/admin');
+  if (!who.role) return res.redirect('/login');
   if (test(who)) return next();
   if (req.accepts(['html', 'json']) === 'json') return res.status(403).json({ error: 'Your role doesn’t allow this.' });
   res.status(403).send(views.messagePage('You don’t have access to this', html`Your role doesn’t include it. If you need it, ask your admin. <a href="/admin">Back to your builds</a>`));
@@ -109,16 +110,20 @@ app.get('/qr.svg', async (req, res) => res.type('svg').send(await qrCode(baseUrl
 const TOO_MANY = 'Too many tries. Wait 15 minutes and try again.';
 const TURNED_OFF = 'Your access has been turned off. Ask your admin to turn it on again.';
 
+app.get('/admin/login', (req, res) => res.redirect('/admin'));
+
 app.post('/admin/login', form, (req, res) => {
   const key = `admin|${req.ip}`;
-  if (auth.isBlocked(key)) return res.status(429).send(loginPage({ adminError: TOO_MANY }));
+  if (auth.isBlocked(key)) return res.status(429).send(adminLoginPage({ error: TOO_MANY }));
   if (!auth.checkAdminPassword(req.body?.password)) {
     auth.recordFailure(key);
-    return res.status(401).send(loginPage({ adminError: 'That password isn’t right.' }));
+    return res.status(401).send(adminLoginPage({ error: 'That password isn’t right.' }));
   }
   auth.signIn(req, res);
   res.redirect('/admin');
 });
+
+app.get('/login', async (req, res) => ((await access.whoIs(req)).role ? res.redirect('/admin') : res.send(loginPage())));
 
 app.post('/login', form, async (req, res) => {
   const email = String(req.body?.email ?? '').trim().toLowerCase().slice(0, 254);
@@ -233,14 +238,14 @@ app.post('/admin/profile/password', form, async (req, res) => {
 const callbackUrl = (req) => `${config.publicUrl || `${req.protocol}://${req.get('host')}`}/auth/google/callback`;
 
 app.get('/auth/google', (req, res) => {
-  if (!config.google) return res.redirect('/admin');
+  if (!config.google) return res.redirect('/login');
   const { url, memory } = startSignIn(callbackUrl(req));
   auth.rememberSignIn(req, res, memory);
   res.set('Cache-Control', 'no-store').redirect(url);
 });
 
 app.get('/auth/google/callback', async (req, res) => {
-  if (!config.google) return res.redirect('/admin');
+  if (!config.google) return res.redirect('/login');
   res.set('Cache-Control', 'no-store');
   try {
     const person = await access.rememberPerson(await finishSignIn(req.query, auth.recallSignIn(req, res), callbackUrl(req)));
@@ -259,14 +264,14 @@ app.post('/logout', (req, res) => {
 });
 
 // These pages used to be elsewhere.
-app.get(['/login', '/builds'], (req, res) => res.redirect('/admin'));
+app.get('/builds', (req, res) => res.redirect('/admin'));
 app.get('/builds/:id', (req, res) => res.redirect(`/admin/${encodeURIComponent(req.params.id)}`));
 
 // ---- Managing builds ----
 
 app.get('/admin', async (req, res) => {
   const who = await access.whoIs(req);
-  if (!who.role) return res.send(loginPage());
+  if (!who.role) return res.send(adminLoginPage());
   const [every, pending, teams, visits] = await Promise.all([builds.listBuilds(), builds.pendingBytes(), teamChoices(who), who.can('stats') ? builds.listAllVisits() : []]);
   const list = who.can('all') ? every : (await access.visibleTo(who, every)).filter((build) => who.can('expiry') || views.timeLeft(build, config.keepDays));
   const apps = who.can('versions') ? await builds.listApps(list) : [];
@@ -274,7 +279,7 @@ app.get('/admin', async (req, res) => {
     const app = builds.appOf(build, apps);
     return app && { id: app.id, count: list.filter((other) => builds.sameVersion(other, build)).length };
   };
-  res.send(views.dashboardPage(list, { who, teams, history, visits, maxBytes: config.maxUploadBytes, keepDays: config.keepDays, base: baseUrl(req), deleted: Number(req.query.deleted) || 0, pending, maxStorage: config.maxStorageBytes, bucket: who.role === 'admin' && config.r2 && config.r2.bucket }));
+  res.send(views.dashboardPage(list, { who, teams, history, visits, uploaderOf: await findUploaders(list, who), maxBytes: config.maxUploadBytes, keepDays: config.keepDays, base: baseUrl(req), deleted: Number(req.query.deleted) || 0, pending, maxStorage: config.maxStorageBytes, bucket: who.role === 'admin' && config.r2 && config.r2.bucket }));
 });
 
 app.use('/admin/notifications', async (req, res, next) => {
@@ -315,7 +320,7 @@ app.get('/admin/apps/:id', requires('versions'), async (req, res) => {
   const same = found.builds.find((build) => build.id === req.query.same);
   if (same) found.builds = found.builds.filter((build) => builds.sameVersion(build, same));
   const base = baseUrl(req);
-  res.send(views.appPage(found, { who, same, base, keepDays: config.keepDays, deleted: Number(req.query.deleted) || 0, needsHttps: found.platform === 'ios' && !base.startsWith('https://') }));
+  res.send(views.appPage(found, { who, same, base, uploaderOf: await findUploaders(found.builds, who), keepDays: config.keepDays, deleted: Number(req.query.deleted) || 0, needsHttps: found.platform === 'ios' && !base.startsWith('https://') }));
 });
 
 // ---- People and permissions ----

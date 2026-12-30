@@ -155,15 +155,25 @@ test('managing builds needs the admin password', async () => {
   const page = await (await call('/admin')).text();
   assert.match(page, /action="\/admin\/login"/);
   assert.ok(!page.includes(id));
-  assert.equal((await call(`/admin/${id}`)).headers.get('location'), '/admin');
-  assert.equal((await call(`/admin/${id}`, post({ notes: 'x' }))).headers.get('location'), '/admin');
-  assert.equal((await call(`/admin/${id}/delete`, { method: 'POST' })).headers.get('location'), '/admin');
+  assert.equal((await call(`/admin/${id}`)).headers.get('location'), '/login');
+  assert.equal((await call(`/admin/${id}`, post({ notes: 'x' }))).headers.get('location'), '/login');
+  assert.equal((await call(`/admin/${id}/delete`, { method: 'POST' })).headers.get('location'), '/login');
   assert.equal((await call(`/b/${id}`)).status, 200, 'not deleted');
   assert.equal((await call('/builds')).headers.get('location'), '/admin');
   await admin(`/admin/${id}/delete`, { method: 'POST' });
   assert.equal((await call('/admin/login', post({ password: 'wrong' }))).status, 401);
   assert.equal((await call('/admin', { headers: { cookie: 'session=99999999999999.forged' } })).headers.get('set-cookie'), null);
-  assert.match(await (await call('/admin', { headers: { cookie: 'session=99999999999999.forged' } })).text(), /Use the admin password/);
+  assert.match(await (await call('/admin', { headers: { cookie: 'session=99999999999999.forged' } })).text(), /Admin sign in/);
+
+  // The two ways to sign in each have their own page.
+  assert.doesNotMatch(page, /name="email"|action="\/login"/);
+  assert.match(page, /href="\/login"/);
+  const own = await (await call('/login')).text();
+  assert.match(own, /name="email"/);
+  assert.doesNotMatch(own, /admin/i, 'says nothing about the admin password');
+  assert.equal((await admin('/login')).headers.get('location'), '/admin', 'already signed in');
+  assert.equal((await call('/admin/login')).headers.get('location'), '/admin');
+  assert.match(await (await call('/')).text(), /<a href="\/login">Sign in<\/a>/);
 });
 
 test('anyone can upload, within a daily limit', async () => {
@@ -646,7 +656,7 @@ test('the admin can label builds, and only the admin sees the label', async () =
   assert.doesNotMatch(await (await call('/')).text(), /name="type"/, 'visitors can’t choose');
 
   const id = await share({ type: 'bug' });
-  assert.match(await dashboard(), /Trail &amp; Log<\/a><span class="bundle">com\.example\.traillog<\/span><div class="labels"><span class="kind bug">/);
+  assert.match(await dashboard(), /Trail &amp; Log<\/a><span class="bundle">com\.example\.traillog<\/span><span class="by"[\s\S]*?Admin<\/span><\/span><div class="labels"><span class="kind bug">/);
   assert.doesNotMatch(await (await call(`/b/${id}`)).text(), /class="kind/, 'testers don’t see it');
   assert.match(await (await admin(`/admin/${id}`)).text(), /value="bug" checked/);
   await admin(`/admin/${id}`, post({ type: 'improvement', expires: 'keep' }));
@@ -725,7 +735,7 @@ test('an app’s permanent link opens the newest build the admin uploaded', asyn
   assert.match(page, />Visitor<\/b>/);
   assert.match(await text('/admin'), / 3 versions</);
   assert.match(await text(`/admin/${newer}`), new RegExp(`/admin/apps/${app}"`));
-  assert.equal((await call(`/admin/apps/${app}`)).headers.get('location'), '/admin', 'visitors can’t see the history');
+  assert.equal((await call(`/admin/apps/${app}`)).headers.get('location'), '/login', 'visitors can’t see the history');
   // The list counts only uploads of the same version and build number.
   const file = `meta/${older}.json`;
   const saved = JSON.parse((await store.get(file)).body);
@@ -794,7 +804,7 @@ test('the admin can delete one build or several at once', async () => {
   const [a, b, c, d] = [await add(), await add(), await add(), await add()];
   const remove = (fields, send = admin) => send('/admin/delete', { method: 'POST', body: new URLSearchParams(fields) });
   const exists = async (id) => (await admin(`/admin/${id}`)).status === 200;
-  assert.equal((await remove([['id', a]], call)).headers.get('location'), '/admin');
+  assert.equal((await remove([['id', a]], call)).headers.get('location'), '/login');
   assert.ok(await exists(a), 'visitors can’t delete');
   assert.equal((await remove([['id', b], ['only', a]])).headers.get('location'), '/admin?deleted=1');
   assert.deepEqual(await Promise.all([a, b].map(exists)), [false, true], 'a row’s button leaves ticked rows alone');
@@ -842,12 +852,12 @@ test('new links are emailed to the teams the admin chooses', async () => {
   const create = async (name) => (await change('', { name })).headers.get('location').split('#')[1];
 
   // Only the admin can see or change teams.
-  assert.equal((await call('/admin/teams')).headers.get('location'), '/admin');
-  assert.equal((await change('', { name: 'Strangers' }, call)).headers.get('location'), '/admin');
+  assert.equal((await call('/admin/teams')).headers.get('location'), '/login');
+  assert.equal((await change('', { name: 'Strangers' }, call)).headers.get('location'), '/login');
   assert.equal((await share({})).emailed, undefined, 'there are no teams yet');
   const qa = await create(' QA  <team> ');
   const dev = await create('Developers');
-  assert.equal((await change(`/${qa}`, { emails: 'x@example.com' }, call)).headers.get('location'), '/admin');
+  assert.equal((await change(`/${qa}`, { emails: 'x@example.com' }, call)).headers.get('location'), '/login');
   assert.equal((await change('', { name: 'qa <TEAM>' })).status, 422, 'names are unique');
   assert.equal((await change('', { name: ' ' })).status, 422);
   assert.doesNotMatch(await (await admin('/admin')).text(), /name="teams"/, 'empty teams aren’t offered');
@@ -869,14 +879,14 @@ test('new links are emailed to the teams the admin chooses', async () => {
   assert.match(await (await correct('anna@example.com', 'anna@')).text(), /value="anna@"[\s\S]*“anna@” isn’t a complete/);
   assert.match(await (await correct('anna@example.com', 'cat@example.com')).text(), /cat@example\.com is already in this team/);
   assert.equal((await correct('gone@example.com', 'x@example.com')).status, 422);
-  assert.equal((await correct('anna@example.com', 'x@example.com', call)).headers.get('location'), '/admin');
+  assert.equal((await correct('anna@example.com', 'x@example.com', call)).headers.get('location'), '/login');
   await correct('anna@example.com', 'ann@example.com');
   assert.deepEqual(await listed(), ['ann@example.com', 'cat@example.com']);
 
   // Several can be removed at once.
   await change(`/${dev}`, { emails: 'dan@example.com, eve@example.com, fay@example.com' });
   const removal = (addresses, send) => change(`/${dev}/change`, [['action', 'remove'], ...addresses.map((address) => ['address', address])], send);
-  assert.equal((await removal(['dan@example.com'], call)).headers.get('location'), '/admin');
+  assert.equal((await removal(['dan@example.com'], call)).headers.get('location'), '/login');
   await removal([]);
   assert.equal((await listed()).length, 5);
   await removal(['dan@example.com', 'fay@example.com', 'gone@example.com']);
@@ -887,7 +897,7 @@ test('new links are emailed to the teams the admin chooses', async () => {
 
   // Renaming keeps the addresses.
   const rename = (id, name, send) => change(`/${id}/rename`, { name }, send);
-  assert.equal((await rename(dev, 'Hacked', call)).headers.get('location'), '/admin');
+  assert.equal((await rename(dev, 'Hacked', call)).headers.get('location'), '/login');
   assert.equal((await rename(dev, 'Dev Team')).status, 302);
   assert.match(await (await admin('/admin/teams')).text(), /<h2>Dev Team<\/h2>[\s\S]*cat@example\.com/);
   const taken = await rename(dev, 'QA <team>');
@@ -1138,7 +1148,7 @@ test('only verified accounts of the company can sign in with Google', async () =
   const to = new URL(start.headers.get('location'));
   assert.equal(to.searchParams.get('redirect_uri'), 'https://builds.example.com/auth/google/callback');
   assert.match(start.headers.get('set-cookie'), /HttpOnly/);
-  assert.match(await text(call('/admin')), /href="\/auth\/google"/);
+  assert.match(await text(call('/login')), /href="\/auth\/google"/);
 
   const good = { email: 'Ann@example.com', name: 'Ann', hd: 'example.com' };
   const refused = async (res, reason) => {
@@ -1161,7 +1171,7 @@ test('only verified accounts of the company can sign in with Google', async () =
   const ann = await signInAs('Ann@example.com');
   assert.match(await text(ann('/admin')), /<strong>Ann<\/strong>Tester/);
   const forged = `person=${Buffer.from('boss@example.com').toString('base64url')}.99999999999999.forged`;
-  assert.match(await text(call('/admin', { headers: { cookie: forged } })), /Sign in with Google/);
+  assert.match(await text(call('/admin', { headers: { cookie: forged } })), /Admin sign in/, 'always, even after someone’s own sign-in there has ended');
 });
 
 test('testers see only the builds shared with them, and nothing they aren’t allowed to', async () => {
@@ -1259,6 +1269,46 @@ test('developers can upload and edit, and keep what the form didn’t show them'
   assert.match(after, /By Dev/);
   assert.match(after, /Fix the map/);
   await admin(`/admin/${id}/delete`, post({}));
+});
+
+test('the list says who uploaded each build, and can show one person’s', async () => {
+  const share = async (send, settings) => (await (await upload('app.apk', undefined, undefined, settings, send)).json()).id;
+  const dev = await signInAs('dev1@example.com', { name: 'Dev <1>' });
+  await makeRole('dev1@example.com', 'developer');
+  const max = await signInAs('max1@example.com', { name: 'Max One' });
+  await makeRole('max1@example.com', 'manager');
+  const tess = await signInAs('tess@example.com');
+  const team = (await admin('/admin/teams', post({ name: 'Uploader test' }))).headers.get('location').split('#')[1];
+  await admin(`/admin/teams/${team}`, post({ emails: 'tess@example.com' }));
+  const ids = { dev: await share(dev), max: await share(max), admin: await share(admin), visitor: await share(call, {}) };
+  const names = async (send) => {
+    const list = await text(send('/admin'));
+    const rows = Object.fromEntries(list.split('<tr data-platform').slice(1).map((row) => [row.match(/href="\/admin\/([\w-]{11})"/)[1], [row.match(/class="by"[\s\S]*?Uploaded by<\/span> <span>([^<]*)</)?.[1], row.match(/data-by="([^"]*)"/)?.[1]]]));
+    const options = Object.fromEntries([...(list.match(/id="uploader-filter"[\s\S]*?<\/select>/)?.[0] ?? '').matchAll(/<option value="([^"]*)">([^<]*)</g)].map((m) => [m[2], m[1]]));
+    return { list, rows, options };
+  };
+  const seen = await names(max);
+  assert.deepEqual(Object.entries(ids).map(([, id]) => seen.rows[id][0]), ['Dev &lt;1&gt;', 'Max One (you)', 'Admin', 'Visitor']);
+  assert.equal(seen.options['Dev &lt;1&gt; (1)'], seen.rows[ids.dev][1], 'the menu finds the row');
+  assert.equal(seen.options['Uploaded by me (1)'], seen.rows[ids.max][1]);
+  assert.match(seen.list, /<optgroup label="Developers"><option[^>]*>Dev &lt;1&gt; \(1\)/);
+  assert.doesNotMatch(seen.list, /dev1@example/, 'names only');
+  const own = await names(dev);
+  assert.equal(own.rows[ids.dev][0], 'Dev &lt;1&gt; (you)');
+  assert.equal(own.options['Uploaded by me (1)'], own.rows[ids.dev][1]);
+
+  // A new name shows on older builds, and the builds of someone who was removed stay.
+  await dev('/admin/profile/name', post({ name: 'Dev Two' }));
+  assert.equal((await names(admin)).rows[ids.dev][0], 'Dev Two');
+  await admin('/admin/people/remove', post({ email: 'dev1@example.com' }));
+  assert.equal((await names(admin)).rows[ids.dev][0], 'dev1');
+
+  const theirs = await share(max, { teams: [team] });
+  const tester = await names(tess);
+  assert.ok(theirs in tester.rows);
+  assert.doesNotMatch(tester.list, /Max One|data-by|uploader-filter/, 'testers aren’t told');
+  for (const id of [...Object.values(ids), theirs]) await admin(`/admin/${id}/delete`, post({}));
+  await admin(`/admin/teams/${team}/delete`, post({}));
 });
 
 test('managers also see devices and look after the teams, but can’t delete', async () => {
@@ -1436,7 +1486,7 @@ test('people change their own name and password on their profile', async () => {
   assert.equal((await login('pat@example.com', 'pat password')).status, 302, 'still the old one');
   const fresh = signedIn(await change('pat password', 'pat has a new one'));
   assert.match(await text(fresh('/admin/profile?saved=password')), /Password changed/);
-  for (const old of [pat, elsewhere]) assert.equal((await old('/admin/profile')).headers.get('location'), '/admin', 'signed out');
+  for (const old of [pat, elsewhere]) assert.equal((await old('/admin/profile')).headers.get('location'), '/login', 'signed out');
   assert.equal((await login('pat@example.com', 'pat password')).status, 401);
   signedIn(await login('pat@example.com', 'pat has a new one'));
 
@@ -1498,11 +1548,11 @@ test('admins manage people, and can preview the other roles', async () => {
   assert.match(await text(asTester('/admin')), /seeing the site as a <strong>Tester/);
   assert.equal((await asTester('/admin/permissions')).status, 403);
   assert.match((await asTester('/admin/preview', post({ role: '' }))).headers.get('set-cookie'), /^preview=;/);
-  assert.match(await text(call('/admin', { headers: { cookie: preview } })), /Sign in with Google/, 'no way in by itself');
+  assert.match(await text(call('/admin', { headers: { cookie: preview } })), /Admin sign in/, 'no way in by itself');
   assert.ok((await call('/admin/login', post({ password: 'test-only' }))).headers.getSetCookie().some((each) => each.startsWith('preview=;')), 'logging in ends a preview');
 
   await admin('/admin/people', post({ email: 'bob@example.com', blocked: '1' }));
-  assert.match(await text(bob('/admin')), /Sign in with Google/, 'signed out at once');
+  assert.match(await text(bob('/admin')), /Admin sign in/, 'signed out at once');
   const again = await comeBack({ email: 'bob@example.com', name: 'Bob', hd: 'example.com' });
   assert.equal(again.status, 403);
   assert.match(await again.text(), /access has been turned off/);
