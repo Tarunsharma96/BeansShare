@@ -5,7 +5,7 @@ import express from 'express';
 import * as plist from 'plist';
 import QRCode from 'qrcode';
 import * as access from './lib/access.js';
-import { MAX_ACCOUNT_PASSWORD, MIN_PASSWORD, deadLinkPage, forgotPage, loginPage, passwordPage } from './lib/account-pages.js';
+import { MAX_ACCOUNT_PASSWORD, deadLinkPage, forgotPage, loginPage, passwordPage, passwordProblem } from './lib/account-pages.js';
 import * as auth from './lib/auth.js';
 import * as builds from './lib/builds.js';
 import { config, lanAddress } from './lib/config.js';
@@ -20,6 +20,7 @@ import { installPage } from './lib/install.js';
 import { INFO_PAGES, infoPage } from './lib/info.js';
 import { MAX_PASSWORD } from './lib/link-fields.js';
 import { peoplePage, permissionsPage } from './lib/people-page.js';
+import { profilePage } from './lib/profile-page.js';
 import { teamsPage } from './lib/teams-page.js';
 import { noticeList, noticeOf } from './lib/notices.js';
 import { LIMITED, ROLES, changesBuilds, getsNotices, opensTeams } from './lib/roles.js';
@@ -175,16 +176,55 @@ app.post('/password/:token', form, async (req, res) => {
   const person = await access.personOfLink(token);
   if (!person) return res.status(404).send(deadLinkPage());
   const password = String(req.body?.password ?? '');
-  const error =
-    password.length < MIN_PASSWORD ? `Use at least ${MIN_PASSWORD} characters.`
-      : password.length > MAX_ACCOUNT_PASSWORD ? `Use up to ${MAX_ACCOUNT_PASSWORD} characters.`
-        : password.toLowerCase() === person.email ? 'Use something other than your email address.'
-          : password !== req.body?.again ? 'The two passwords aren’t the same.' : null;
+  const error = passwordProblem(password, req.body?.again, person.email);
   if (error) return res.status(422).send(passwordPage(person, { token, error }));
   const saved = await access.choosePassword(person, password);
   if (!saved) return res.status(404).send(deadLinkPage());
   auth.signInPerson(req, res, saved);
   res.redirect('/admin');
+});
+
+// ---- Someone's own profile ----
+
+// The shared admin password belongs to nobody, so it has no profile.
+app.use('/admin/profile', only((who) => who.email), async (req, res, next) => {
+  req.person = await access.getPerson((await access.whoIs(req)).email);
+  res.set('Cache-Control', 'no-store');
+  next();
+});
+
+const showProfile = async (req, res, options) => res.send(profilePage(req.person, { who: await access.whoIs(req), ...options }));
+
+app.get('/admin/profile', (req, res) => showProfile(req, res, { saved: req.query.saved }));
+
+app.post('/admin/profile/name', form, async (req, res) => {
+  try {
+    await access.rename(req.person.email, req.body?.name);
+  } catch (err) {
+    if (!(err instanceof BuildError)) throw err;
+    return showProfile(req, res.status(422), { name: '', nameError: err.message });
+  }
+  res.redirect('/admin/profile?saved=name');
+});
+
+app.post('/admin/profile/password', form, async (req, res) => {
+  const { person } = req;
+  const refuse = (status, passwordError) => showProfile(req, res.status(status), { passwordError });
+  if (!person.password_hash) return res.redirect('/admin/profile');
+  // Asked for again, so that someone who finds the browser open can't take over the account.
+  const key = `profile|${person.email}`;
+  if (auth.isBlocked(key)) return refuse(429, TOO_MANY);
+  if (!auth.checkPassword(String(req.body?.current ?? '').slice(0, MAX_ACCOUNT_PASSWORD), person.password_hash)) {
+    auth.recordFailure(key);
+    return refuse(422, 'Your current password isn’t right.');
+  }
+  const password = String(req.body?.password ?? '');
+  const error = passwordProblem(password, req.body?.again, person.email);
+  if (error) return refuse(422, error);
+  const saved = await access.choosePassword(person, password);
+  if (!saved) return refuse(409, 'Your account changed in the meantime. Try again.');
+  auth.signInPerson(req, res, saved);
+  res.redirect('/admin/profile?saved=password');
 });
 
 // ---- Signing in with Google ----

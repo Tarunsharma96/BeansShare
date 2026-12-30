@@ -1159,7 +1159,7 @@ test('only verified accounts of the company can sign in with Google', async () =
   assert.deepEqual(await store.list('people/'), []);
 
   const ann = await signInAs('Ann@example.com');
-  assert.match(await text(ann('/admin')), /ann@example\.com/);
+  assert.match(await text(ann('/admin')), /<strong>Ann<\/strong>Tester/);
   const forged = `person=${Buffer.from('boss@example.com').toString('base64url')}.99999999999999.forged`;
   assert.match(await text(call('/admin', { headers: { cookie: forged } })), /Sign in with Google/);
 });
@@ -1370,7 +1370,7 @@ test('someone the admin adds chooses a password with a link that works once', as
   assert.ok(!path.includes('lee') && !path.includes(Buffer.from('lee@outside.org').toString('base64url')), 'the address isn’t in it');
   const page = await call(path);
   assert.equal(page.headers.get('cache-control'), 'no-store');
-  assert.match(await page.text(), /Welcome, Lee/);
+  assert.match(await page.text(), /Welcome, Lee[\s\S]*>Create Account</);
   assert.equal((await choose(path, 'short')).status, 422);
   assert.equal((await choose(path, 'long enough', 'different')).status, 422);
   assert.equal((await choose(path, 'LEE@outside.org')).status, 422);
@@ -1408,10 +1408,40 @@ test('a forgotten password is replaced by email, which ends every other sign-in'
   const path = sent.match(/builds\.example\.com(\/password\/[\w.-]+)/)[1];
   assert.match(sent, /1 hour/);
   assert.equal((await lee('/admin/people')).status, 403);
+  assert.match(await text(call(path)), />Reset Password</);
   const fresh = signedIn(await choose(path, 'a new password'));
   assert.match(await text(fresh('/admin')), /My builds/);
   assert.doesNotMatch(await text(lee('/admin')), /My builds/);
   assert.equal((await login('lee@outside.org', 'long enough')).status, 401);
+});
+
+test('people change their own name and password on their profile', async () => {
+  const pat = signedIn(await choose(await invite('pat@example.com', 'tester'), 'pat password'));
+  const elsewhere = signedIn(await login('pat@example.com', 'pat password'));
+  assert.match(await text(pat('/admin')), /class="me role-tester" href="\/admin\/profile"[^>]*><span class="initials" aria-hidden="true">P<\/span><span><strong>pat<\/strong>Tester</);
+  for (const send of [call, admin]) assert.notEqual((await send('/admin/profile')).status, 200, 'only for people with an account');
+  assert.doesNotMatch(await text(admin('/admin')), /admin\/profile/);
+
+  assert.equal((await pat('/admin/profile/name', post({ name: '  ' }))).status, 422);
+  await pat('/admin/profile/name', post({ name: ' Pat  <b> Van Lee ', email: 'lee@outside.org', role: 'admin' }));
+  const page = await text(pat('/admin/profile?saved=name'));
+  assert.match(page, /Name saved/);
+  assert.match(page, /<strong>Pat &lt;b&gt; Van Lee<\/strong>Tester/, 'the role stays');
+  assert.match(page, />PL<\/span>/);
+  assert.match(page, /pat@example\.com/);
+
+  const change = (current, password, again = password) => pat('/admin/profile/password', post({ current, password, again }));
+  assert.match(await text(change('wrong', 'pat has a new one')), /current password isn’t right/);
+  for (const [password, again] of [['short'], ['long enough', 'different'], ['PAT@example.com']]) assert.equal((await change('pat password', password, again)).status, 422);
+  assert.equal((await login('pat@example.com', 'pat password')).status, 302, 'still the old one');
+  const fresh = signedIn(await change('pat password', 'pat has a new one'));
+  assert.match(await text(fresh('/admin/profile?saved=password')), /Password changed/);
+  for (const old of [pat, elsewhere]) assert.equal((await old('/admin/profile')).headers.get('location'), '/admin', 'signed out');
+  assert.equal((await login('pat@example.com', 'pat password')).status, 401);
+  signedIn(await login('pat@example.com', 'pat has a new one'));
+
+  for (let i = 0; i < 10; i++) await fresh('/admin/profile/password', post({ current: `guess ${i}`, password: 'x', again: 'x' }));
+  assert.equal((await fresh('/admin/profile/password', post({ current: 'pat has a new one', password: 'yet another one', again: 'yet another one' }))).status, 429);
 });
 
 test('managers look after people, but never admins, and can’t take over an account', async () => {
