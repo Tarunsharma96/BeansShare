@@ -204,10 +204,10 @@ app.get('/admin/profile', (req, res) => showProfile(req, res, { saved: req.query
 
 app.post('/admin/profile/name', form, async (req, res) => {
   try {
-    await access.rename(req.person.email, req.body?.name);
+    await access.rename(req.person.email, req.body ?? {});
   } catch (err) {
     if (!(err instanceof BuildError)) throw err;
-    return showProfile(req, res.status(422), { name: '', nameError: err.message });
+    return showProfile(req, res.status(422), { names: ['', req.body?.last_name], nameError: err.message });
   }
   res.redirect('/admin/profile?saved=name');
 });

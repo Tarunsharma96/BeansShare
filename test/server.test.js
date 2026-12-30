@@ -1298,7 +1298,7 @@ test('the list says who uploaded each build, and can show one person’s', async
   assert.equal(own.options['Uploaded by me (1)'], own.rows[ids.dev][1]);
 
   // A new name shows on older builds, and the builds of someone who was removed stay.
-  await dev('/admin/profile/name', post({ name: 'Dev Two' }));
+  await dev('/admin/profile/name', post({ first_name: 'Dev', last_name: 'Two' }));
   assert.equal((await names(admin)).rows[ids.dev][0], 'Dev Two');
   await admin('/admin/people/remove', post({ email: 'dev1@example.com' }));
   assert.equal((await names(admin)).rows[ids.dev][0], 'dev1');
@@ -1472,12 +1472,15 @@ test('people change their own name and password on their profile', async () => {
   for (const send of [call, admin]) assert.notEqual((await send('/admin/profile')).status, 200, 'only for people with an account');
   assert.doesNotMatch(await text(admin('/admin')), /admin\/profile/);
 
-  assert.equal((await pat('/admin/profile/name', post({ name: '  ' }))).status, 422);
-  await pat('/admin/profile/name', post({ name: ' Pat  <b> Van Lee ', email: 'lee@outside.org', role: 'admin' }));
+  const refused = await pat('/admin/profile/name', post({ first_name: '  ', last_name: 'Lee' }));
+  assert.equal(refused.status, 422);
+  assert.match(await refused.text(), /name="last_name"[^>]* value="Lee"[\s\S]*Enter your first name/);
+  await pat('/admin/profile/name', post({ first_name: ' Pat ', last_name: ' <b>  Van Lee ', email: 'lee@outside.org', role: 'admin' }));
   const page = await text(pat('/admin/profile?saved=name'));
   assert.match(page, /Name saved/);
   assert.match(page, /<strong>Pat &lt;b&gt; Van Lee<\/strong>Tester/, 'the role stays');
   assert.match(page, />PL<\/span>/);
+  assert.match(page, /name="first_name"[^>]* value="Pat"[\s\S]*name="last_name"[^>]* value="&lt;b&gt; Van Lee"/);
   assert.match(page, /pat@example\.com/);
 
   const change = (current, password, again = password) => pat('/admin/profile/password', post({ current, password, again }));

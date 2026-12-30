@@ -888,7 +888,7 @@ p:has(+ .tickets) { margin: 12px 0 8px; font-size: 14px; }
 .people-head { align-items: flex-start; }
 .people-head > button { flex: none; }
 .add-person { margin-bottom: 24px; padding: clamp(20px, 3vw, 28px); }
-.add-person .pair > div { flex: 1 1 240px; width: auto; }
+:is(.add-person, .profile) .pair > div { flex: 1 1 220px; width: auto; }
 .add-person .row { margin-top: 20px; }
 .add-person .error { margin-top: 14px; }
 .role-choice { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin: 20px 0 0; padding: 0; border: 0; }
