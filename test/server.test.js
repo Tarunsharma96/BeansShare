@@ -726,6 +726,22 @@ test('an app’s permanent link opens the newest build the admin uploaded', asyn
   assert.match(await text('/admin'), / 3 versions</);
   assert.match(await text(`/admin/${newer}`), new RegExp(`/admin/apps/${app}"`));
   assert.equal((await call(`/admin/apps/${app}`)).headers.get('location'), '/admin', 'visitors can’t see the history');
+  // The list counts only uploads of the same version and build number.
+  const file = `meta/${older}.json`;
+  const saved = JSON.parse((await store.get(file)).body);
+  const as = (change) => store.put(file, Buffer.from(JSON.stringify({ ...saved, ...change })));
+  for (const change of [{ build_number: '242' }, { version: '2.4.2' }]) {
+    await as(change);
+    const list = await text('/admin');
+    assert.match(list, / 2 versions</);
+    assert.doesNotMatch(list, / 3 versions</);
+    assert.ok(!list.includes(`?same=${older}`), 'the only one of its version');
+    const shown = await text(`/admin/apps/${app}?same=${newer}`);
+    assert.deepEqual([...shown.matchAll(/name="id" value="([^"]+)"/g)].map((m) => m[1]), [planted, newer]);
+    assert.match(shown, /Uploads of 2\.4\.1 \(241\)/);
+    assert.equal((await text(`/admin/apps/${app}`)).match(/name="id"/g).length, 3, 'the whole history has them all');
+  }
+  await as({});
   for (const id of [older, newer]) assert.ok(!(await text(`/b/${id}`)).includes(app), 'one build’s page doesn’t give the app’s link away');
   assert.match(await text(`/a/${app}/qr.svg`, call), /<svg/);
 
@@ -1073,6 +1089,7 @@ test('the admin can link a build to its Basecamp tickets', async () => {
   assert.deepEqual(await buttons(id), [['Login &lt;bug&gt;', ticket], ['Ticket 2', 'https://3.basecamp.com/9/cards/7?a=1&amp;b=%222%22']], 'one twice is kept once');
   const boxes = [...(await pages(id))[1].matchAll(/name="ticket_(?:link|name)"[^>]* value="([^"]*)"/g)].map((m) => m[1]);
   const row = (await pages(id))[1].split('class="ticket-row"')[1];
+  assert.match((await pages(id))[0], /<h2>Basecamp tickets<\/h2>/);
   assert.ok(row.includes(`<a href="${ticket}" target="_blank" rel="noopener noreferrer">Login &lt;bug&gt;</a>`), 'a saved one is a link');
   assert.deepEqual(boxes, [ticket, 'Login &lt;bug&gt;', 'https://3.basecamp.com/9/cards/7?a=1&amp;b=%222%22', '', '', ''], 'ready to edit, with an empty box');
 
@@ -1159,6 +1176,7 @@ test('testers see only the builds shared with them, and nothing they aren’t al
     assert.match(list, /<h1>My builds<\/h1>/);
     assert.ok(list.includes(id) && !list.includes(other.id));
     assert.doesNotMatch(list, /Secret label|Acme|Total builds|data-downloads|name="only"|class="bell"|Upload Build|Tester Teams|\/admin\/people/);
+    assert.match(await text(admin(`/b/${id}`)), /<h2>Basecamp ticket<\/h2>[\s\S]*Fix the map[\s\S]*<h2>What’s New<\/h2>[\s\S]*Try the map/, 'the ticket comes first');
     const page = await text(ann(`/admin/${id}`));
     assert.match(page, /Try the map/);
     assert.match(page, /Fix the map/);
@@ -1316,6 +1334,122 @@ test('each part of a build’s settings and of the teams has its own switch', as
   }
 });
 
+/** Adds someone and returns the path of the link they choose a password with. */
+async function invite(email, role, by = admin) {
+  const res = await by('/admin/people/add', post({ name: email.split('@')[0], email, role, how: 'copy' }));
+  assert.equal(res.status, 200, await res.clone().text());
+  const { link } = await res.json();
+  assert.match(link, /^https:\/\/builds\.example\.com\/password\//);
+  return new URL(link).pathname;
+}
+const choose = (path, password, again = password, headers) => call(path, { ...post({ password, again }), headers });
+const signedIn = (res) => {
+  assert.equal(res.status, 302);
+  const session = cookieOf(res);
+  assert.match(session, /^person=/);
+  return (url, options = {}) => call(url, { ...options, headers: { cookie: session, ...options.headers } });
+};
+const login = (email, password) => call('/login', post({ email, password }));
+
+test('someone the admin adds chooses a password with a link that works once', async () => {
+  const add = (fields, by = admin) => by('/admin/people/add', post({ name: 'Lee', email: 'lee@outside.org', role: 'tester', how: 'send', ...fields }));
+  for (const wrong of [{ name: ' ' }, { email: 'lee@' }, { email: '' }, { role: 'owner' }, { role: '__proto__' }]) assert.equal((await add(wrong)).status, 422);
+  assert.equal((await add({}, call)).status, 302, 'only for those allowed');
+
+  const before = mail.messages.length;
+  const answer = await (await add({ email: ' Lee@Outside.org ' })).json();
+  assert.deepEqual(answer, { name: 'Lee', sent: true }, 'the link isn’t shown when it was emailed');
+  assert.equal(mail.messages.length, before + 1);
+  assert.deepEqual(mail.messages.at(-1).to, ['lee@outside.org']);
+  assert.equal((await add()).status, 422, 'already there');
+  assert.match(await text(admin('/admin/people')), /Invited, not joined yet/);
+  assert.equal((await login('lee@outside.org', '')).status, 401);
+
+  const { link } = await (await admin('/admin/people/link', post({ email: 'lee@outside.org', how: 'copy' }))).json();
+  const path = new URL(link).pathname;
+  assert.ok(!path.includes('lee') && !path.includes(Buffer.from('lee@outside.org').toString('base64url')), 'the address isn’t in it');
+  const page = await call(path);
+  assert.equal(page.headers.get('cache-control'), 'no-store');
+  assert.match(await page.text(), /Welcome, Lee/);
+  assert.equal((await choose(path, 'short')).status, 422);
+  assert.equal((await choose(path, 'long enough', 'different')).status, 422);
+  assert.equal((await choose(path, 'LEE@outside.org')).status, 422);
+  assert.equal((await choose(path, 'x'.repeat(129))).status, 422);
+  const lee = signedIn(await choose(path, 'long enough'));
+  assert.match(await text(lee('/admin')), /My builds/);
+  assert.equal((await choose(path, 'another one')).status, 404, 'used');
+  assert.match(await text(call(path)), /no longer works/);
+  assert.equal((await call(path.replace(/.$/, (last) => (last === 'A' ? 'B' : 'A')))).status, 404);
+  for (const made of ['x', '..%2F..%2Fsettings%2Fteams', `${'a'.repeat(43)}.99999999999999.x`]) assert.equal((await call(`/password/${made}`)).status, 404);
+
+  signedIn(await login('Lee@outside.org', 'long enough'));
+  for (const [email, password] of [['lee@outside.org', 'wrong'], ['nobody@outside.org', 'long enough']]) {
+    const res = await login(email, password);
+    assert.equal(res.status, 401);
+    assert.match(await res.text(), /That email or password isn’t right/, 'the same for both');
+  }
+  const saved = (await Promise.all((await store.list('people/')).map((key) => store.get(key)))).map((each) => each.body.toString()).join();
+  assert.doesNotMatch(saved, /long enough/);
+});
+
+test('a forgotten password is replaced by email, which ends every other sign-in', async () => {
+  const lee = signedIn(await login('lee@outside.org', 'long enough'));
+  const ask = (email) => call('/password', post({ email }));
+  const before = mail.messages.length;
+  const [known, unknown] = [await ask('lee@outside.org'), await ask('nobody@outside.org')];
+  assert.equal(await known.text(), await unknown.text(), 'doesn’t tell who has an account');
+  assert.equal(mail.messages.length, before + 1);
+  await ask('lee@outside.org');
+  await ask('lee@outside.org');
+  await ask('lee@outside.org');
+  assert.equal(mail.messages.length, before + 3, 'three an hour');
+
+  const sent = mail.messages.at(-1).text.replace(/=\r\n/g, '');
+  const path = sent.match(/builds\.example\.com(\/password\/[\w.-]+)/)[1];
+  assert.match(sent, /1 hour/);
+  assert.equal((await lee('/admin/people')).status, 403);
+  const fresh = signedIn(await choose(path, 'a new password'));
+  assert.match(await text(fresh('/admin')), /My builds/);
+  assert.doesNotMatch(await text(lee('/admin')), /My builds/);
+  assert.equal((await login('lee@outside.org', 'long enough')).status, 401);
+});
+
+test('managers look after people, but never admins, and can’t take over an account', async () => {
+  const mia = signedIn(await choose(await invite('mia@example.com', 'manager'), 'mia password'));
+  await choose(await invite('ada@example.com', 'admin'), 'ada password');
+  const link = (email, how) => mia('/admin/people/link', post({ email, how }));
+  assert.equal((await mia('/admin/people/add', post({ name: 'X', email: 'x@example.com', role: 'admin', how: 'copy' }))).status, 422);
+  const path = await invite('dan@example.com', 'developer', mia);
+  assert.equal((await link('dan@example.com', 'copy')).status, 200, 'not joined yet');
+  const dan = signedIn(await choose(path, 'dan password'));
+  assert.equal((await link('dan@example.com', 'copy')).status, 422, 'could be used to sign in as them');
+  assert.equal((await link('dan@example.com', 'send')).status, 200);
+  assert.equal((await admin('/admin/people/link', post({ email: 'dan@example.com', how: 'copy' }))).status, 200);
+  for (const how of ['send', 'copy']) assert.equal((await link('ada@example.com', how)).status, 422);
+  for (const email of ['ada@example.com', 'mia@example.com', 'nobody@example.com']) assert.equal((await mia('/admin/people/remove', post({ email }))).status, 422, email);
+
+  const reset = new URL((await (await admin('/admin/people/link', post({ email: 'dan@example.com', how: 'copy' }))).json()).link).pathname;
+  await admin('/admin/people', post({ email: 'dan@example.com', blocked: '1' }));
+  assert.equal((await call(reset)).status, 404);
+  assert.match(await text(login('dan@example.com', 'dan password')), /access has been turned off/);
+  assert.match(await text(login('dan@example.com', 'wrong')), /isn’t right/);
+  await admin('/admin/people', post({ email: 'dan@example.com', blocked: '0' }));
+  assert.equal((await dan('/')).status, 200);
+
+  assert.equal((await mia('/admin/people/remove', post({ email: 'dan@example.com' }))).status, 302);
+  assert.equal((await login('dan@example.com', 'dan password')).status, 401);
+  assert.doesNotMatch(await text(dan('/admin')), /class="sidebar"/);
+  await choose(await invite('dan@example.com', 'tester'), 'dan is back');
+  assert.doesNotMatch(await text(dan('/admin')), /class="sidebar"/, 'an old sign-in stays ended');
+});
+
+test('signing in as someone ends the admin sign-in in that browser', async () => {
+  const path = await invite('eve@example.com', 'tester');
+  assert.match(await text(admin(path)), /signed in as the admin/);
+  const res = await choose(path, 'eve password', 'eve password', { cookie });
+  assert.ok(res.headers.getSetCookie().some((each) => each.startsWith('session=;')));
+});
+
 test('admins manage people, and can preview the other roles', async () => {
   const bob = await signInAs('bob@example.com', { name: 'Bob <b>' });
   const people = await text(admin('/admin/people'));
@@ -1362,4 +1496,9 @@ test('downloads show who was signed in, also when iOS installs without cookies',
   assert.equal(devices.match(/class="by">ann@example\.com/g).length, 2);
   assert.equal(devices.match(/class="by"/g).length, 2);
   await admin(`/admin/${id}/delete`, post({}));
+});
+
+test('guessing someone’s password is stopped after 10 tries', async () => {
+  for (let i = 0; i < 10; i++) await login('gus@example.com', `guess ${i}`);
+  assert.equal((await login('gus@example.com', 'guess')).status, 429);
 });

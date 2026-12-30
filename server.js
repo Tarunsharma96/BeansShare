@@ -5,6 +5,7 @@ import express from 'express';
 import * as plist from 'plist';
 import QRCode from 'qrcode';
 import * as access from './lib/access.js';
+import { MAX_ACCOUNT_PASSWORD, MIN_PASSWORD, deadLinkPage, forgotPage, loginPage, passwordPage } from './lib/account-pages.js';
 import * as auth from './lib/auth.js';
 import * as builds from './lib/builds.js';
 import { config, lanAddress } from './lib/config.js';
@@ -21,7 +22,7 @@ import { MAX_PASSWORD } from './lib/link-fields.js';
 import { peoplePage, permissionsPage } from './lib/people-page.js';
 import { teamsPage } from './lib/teams-page.js';
 import { noticeList, noticeOf } from './lib/notices.js';
-import { LIMITED, changesBuilds, getsNotices, opensTeams } from './lib/roles.js';
+import { LIMITED, ROLES, changesBuilds, getsNotices, opensTeams } from './lib/roles.js';
 import * as views from './lib/views.js';
 import { DEVICE_HINTS, deviceOf, installer, placeOf } from './lib/visits.js';
 
@@ -104,16 +105,89 @@ app.get('/qr.svg', async (req, res) => res.type('svg').send(await qrCode(baseUrl
 
 // ---- Signing in ----
 
+const TOO_MANY = 'Too many tries. Wait 15 minutes and try again.';
+const TURNED_OFF = 'Your access has been turned off. Ask your admin to turn it on again.';
+
 app.post('/admin/login', form, (req, res) => {
   const key = `admin|${req.ip}`;
-  if (auth.isBlocked(key)) return res.status(429).send(views.loginPage('Too many tries. Wait 15 minutes and try again.'));
+  if (auth.isBlocked(key)) return res.status(429).send(loginPage({ adminError: TOO_MANY }));
   if (!auth.checkAdminPassword(req.body?.password)) {
     auth.recordFailure(key);
-    return res.status(401).send(views.loginPage('That password isn’t right.'));
+    return res.status(401).send(loginPage({ adminError: 'That password isn’t right.' }));
   }
   auth.signIn(req, res);
   res.redirect('/admin');
 });
+
+app.post('/login', form, async (req, res) => {
+  const email = String(req.body?.email ?? '').trim().toLowerCase().slice(0, 254);
+  // Guesses are counted for the visitor, and for the account in case they come from many places.
+  const keys = [`login|${req.ip}`, `login|${email}`];
+  if (keys.some(auth.isBlocked)) return res.status(429).send(loginPage({ email, error: TOO_MANY }));
+  const person = await access.checkLogin(email, String(req.body?.password ?? '').slice(0, MAX_ACCOUNT_PASSWORD));
+  if (!person) {
+    keys.forEach(auth.recordFailure);
+    return res.status(401).send(loginPage({ email, error: 'That email or password isn’t right.' }));
+  }
+  if (person.blocked) return res.status(403).send(loginPage({ email, error: TURNED_OFF }));
+  auth.signInPerson(req, res, person);
+  res.redirect('/admin');
+});
+
+// ---- Choosing a password ----
+
+/** Where emailed password links lead. It never comes from the request: someone could ask for a link to their own site. */
+const passwordUrl = (token) => `${config.publicUrl || `http://${lanAddress() ?? 'localhost'}:${config.port}`}/password/${token}`;
+
+const mailPasswordLink = ({ person, token, invited }) =>
+  emails.send([person.email], emails.passwordMessage({ name: person.name, role: ROLES[person.role], link: passwordUrl(token), invited }));
+
+app.use('/password', (req, res, next) => {
+  res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }); // the link is as good as a password
+  next();
+});
+
+app.get('/password', (req, res) => res.send(forgotPage({ canMail: config.mail })));
+
+app.post('/password', form, async (req, res) => {
+  const key = `forgot|${req.ip}`;
+  if (!config.mail) return res.redirect('/password');
+  if (auth.isBlocked(key)) return res.status(429).send(forgotPage({ canMail: true, error: TOO_MANY }));
+  auth.recordFailure(key);
+  const answer = async () => {
+    const found = await access.forgottenLink(req.body?.email);
+    if (found) await mailPasswordLink(found);
+  };
+  // Takes about as long either way, so the time doesn't tell who has an account.
+  await Promise.all([answer().catch((err) => console.error('Password link not emailed:', err.code ?? err.message)), new Promise((resolve) => setTimeout(resolve, config.hosted ? 3000 : 300))]);
+  res.send(forgotPage({ sent: true }));
+});
+
+app.get('/password/:token', async (req, res) => {
+  const person = await access.personOfLink(req.params.token);
+  if (!person) return res.status(404).send(deadLinkPage());
+  const who = await access.whoIs(req);
+  res.send(passwordPage(person, { token: req.params.token, other: who.owner && !who.email ? 'the admin' : who.email !== person.email && who.name }));
+});
+
+app.post('/password/:token', form, async (req, res) => {
+  const { token } = req.params;
+  const person = await access.personOfLink(token);
+  if (!person) return res.status(404).send(deadLinkPage());
+  const password = String(req.body?.password ?? '');
+  const error =
+    password.length < MIN_PASSWORD ? `Use at least ${MIN_PASSWORD} characters.`
+      : password.length > MAX_ACCOUNT_PASSWORD ? `Use up to ${MAX_ACCOUNT_PASSWORD} characters.`
+        : password.toLowerCase() === person.email ? 'Use something other than your email address.'
+          : password !== req.body?.again ? 'The two passwords aren’t the same.' : null;
+  if (error) return res.status(422).send(passwordPage(person, { token, error }));
+  const saved = await access.choosePassword(person, password);
+  if (!saved) return res.status(404).send(deadLinkPage());
+  auth.signInPerson(req, res, saved);
+  res.redirect('/admin');
+});
+
+// ---- Signing in with Google ----
 
 /** Where Google sends people back to. It has to be listed in the Google project, letter for letter. */
 const callbackUrl = (req) => `${config.publicUrl || `${req.protocol}://${req.get('host')}`}/auth/google/callback`;
@@ -130,12 +204,12 @@ app.get('/auth/google/callback', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   try {
     const person = await access.rememberPerson(await finishSignIn(req.query, auth.recallSignIn(req, res), callbackUrl(req)));
-    if (person.blocked) throw new SignInError('Your access has been turned off. Ask your admin to turn it on again.');
-    auth.signInPerson(req, res, person.email);
+    if (person.blocked) throw new SignInError(TURNED_OFF);
+    auth.signInPerson(req, res, person);
     res.redirect('/admin');
   } catch (err) {
     if (!(err instanceof SignInError)) throw err;
-    res.status(403).send(views.loginPage(null, err.message));
+    res.status(403).send(loginPage({ error: err.message }));
   }
 });
 
@@ -152,13 +226,13 @@ app.get('/builds/:id', (req, res) => res.redirect(`/admin/${encodeURIComponent(r
 
 app.get('/admin', async (req, res) => {
   const who = await access.whoIs(req);
-  if (!who.role) return res.send(views.loginPage());
+  if (!who.role) return res.send(loginPage());
   const [every, pending, teams, visits] = await Promise.all([builds.listBuilds(), builds.pendingBytes(), teamChoices(who), who.can('stats') ? builds.listAllVisits() : []]);
   const list = who.can('all') ? every : (await access.visibleTo(who, every)).filter((build) => who.can('expiry') || views.timeLeft(build, config.keepDays));
   const apps = who.can('versions') ? await builds.listApps(list) : [];
   const history = (build) => {
     const app = builds.appOf(build, apps);
-    return app && { id: app.id, count: list.filter((other) => builds.appOf(other, apps) === app).length };
+    return app && { id: app.id, count: list.filter((other) => builds.sameVersion(other, build)).length };
   };
   res.send(views.dashboardPage(list, { who, teams, history, visits, maxBytes: config.maxUploadBytes, keepDays: config.keepDays, base: baseUrl(req), deleted: Number(req.query.deleted) || 0, pending, maxStorage: config.maxStorageBytes, bucket: who.role === 'admin' && config.r2 && config.r2.bucket }));
 });
@@ -197,23 +271,60 @@ app.get('/admin/apps/:id', requires('versions'), async (req, res) => {
     if (!found.builds.includes(found.latest)) found.latest = undefined;
   }
   if (!found || (!found.builds.length && !who.can('all'))) return res.status(404).send(views.messagePage('App not found', 'Check the address, or choose a build from the list.'));
+  // Opened from a build in the list: only the uploads of its version.
+  const same = found.builds.find((build) => build.id === req.query.same);
+  if (same) found.builds = found.builds.filter((build) => builds.sameVersion(build, same));
   const base = baseUrl(req);
-  res.send(views.appPage(found, { who, base, keepDays: config.keepDays, deleted: Number(req.query.deleted) || 0, needsHttps: found.platform === 'ios' && !base.startsWith('https://') }));
+  res.send(views.appPage(found, { who, same, base, keepDays: config.keepDays, deleted: Number(req.query.deleted) || 0, needsHttps: found.platform === 'ios' && !base.startsWith('https://') }));
 });
 
 // ---- People and permissions ----
 
 app.get('/admin/people', requires('people'), async (req, res) => {
-  res.send(peoplePage(await access.listPeople(), { who: await access.whoIs(req), google: config.google, callback: callbackUrl(req), hosted: config.hosted, domain: config.companyDomain }));
+  res.send(peoplePage(await access.listPeople(), { who: await access.whoIs(req), canMail: Boolean(config.mail), google: config.google, callback: callbackUrl(req), hosted: config.hosted, domain: config.companyDomain }));
 });
 
 // The page's script changes a role, and expects no page back. The Block button is an ordinary form.
 app.post('/admin/people', requires('people'), form, async (req, res) => {
   const { email, role, blocked } = req.body ?? {};
-  const who = await access.whoIs(req);
-  if (email === who.email) throw new BuildError('You can’t change your own access. Ask another admin.');
-  await access.changePerson(String(email), { role, blocked: blocked === undefined ? undefined : blocked === '1' }, who);
+  await access.changePerson(String(email), { role, blocked: blocked === undefined ? undefined : blocked === '1' }, await access.whoIs(req));
   if (role !== undefined) return res.status(204).end();
+  res.redirect('/admin/people');
+});
+
+/** Emails a link, or says why it has to be passed on by hand. */
+async function tryToMail(found) {
+  try {
+    await mailPasswordLink(found);
+    return { sent: true };
+  } catch (err) {
+    console.error('Password link not emailed:', err.code ?? err.message);
+    return { problem: emails.sendProblem(err) };
+  }
+}
+
+// These two answer the page's script. The link is in the answer only when it has to be copied.
+app.post('/admin/people/add', requires('people'), form, async (req, res) => {
+  const who = await access.whoIs(req);
+  const { email } = await access.addPerson(req.body ?? {}, who);
+  const found = await access.passwordLink(email, who, { copy: true });
+  const { sent, problem } = req.body.how === 'send' && config.mail ? await tryToMail(found) : {};
+  res.set('Cache-Control', 'no-store').json({ name: found.person.name, sent, problem, ...(!sent && { link: passwordUrl(found.token) }) });
+});
+
+app.post('/admin/people/link', requires('people'), form, async (req, res) => {
+  const copy = req.body?.how !== 'send';
+  if (!copy && !config.mail) throw new BuildError('This site can’t send emails yet. Copy the link instead.');
+  const found = await access.passwordLink(String(req.body?.email), await access.whoIs(req), { copy });
+  res.set('Cache-Control', 'no-store');
+  if (copy) return res.json({ link: passwordUrl(found.token), invited: found.invited });
+  const { problem } = await tryToMail(found);
+  if (problem) throw new BuildError(problem);
+  res.json({ sent: true });
+});
+
+app.post('/admin/people/remove', requires('people'), form, async (req, res) => {
+  await access.removePerson(String(req.body?.email), await access.whoIs(req));
   res.redirect('/admin/people');
 });
 
@@ -391,7 +502,9 @@ app.post('/api/builds/:id/email', json, async (req, res) => {
   await emails.reserveVisitorEmails(auth.visitorId(req), addresses.length);
   try {
     const sent = await emails.send(addresses, await emails.visitorMessage(build, `${baseUrl(req)}/b/${id}`, note));
-    const colleagues = addresses.filter((address) => address.endsWith(`@${config.companyDomain}`)); // only they can sign in
+    // Only those who can sign in: they find it in their list.
+    const known = await Promise.all(addresses.map((address) => address.endsWith(`@${config.companyDomain}`) || access.hasAccount(address)));
+    const colleagues = addresses.filter((address, i) => known[i]);
     if (colleagues.length) await builds.shareWith(id, colleagues.map(auth.addressCode)).catch((err) => console.error(err)); // it's sent either way
     res.json({ sent });
   } catch (err) {
