@@ -31,14 +31,24 @@ function countPermissions(role) {
   card.querySelector('.enabled b').textContent = Math.round((on / bar.max) * 100);
 }
 
-/** Gives a person's card the colour of their new role, and counts the roles again. */
+/** Moves a person's card to their new role, in order of name, and counts both roles again. */
 function showRole(card, role) {
   card.classList.replace(`role-${card.dataset.person}`, `role-${role}`);
   card.dataset.person = role;
-  for (const button of document.querySelectorAll('[data-show-role]')) {
-    const { showRole: each } = button.dataset;
-    button.querySelector('span').textContent = document.querySelectorAll(each ? `[data-person="${each}"]` : '[data-person]').length;
+  const nameOf = (each) => each.querySelector('strong').textContent;
+  const list = document.querySelector(`[data-role-group="${role}"] .people`);
+  list.insertBefore(card, [...list.children].find((each) => nameOf(each).localeCompare(nameOf(card)) > 0) ?? null);
+  for (const group of document.querySelectorAll('[data-role-group]')) {
+    const count = group.querySelectorAll('[data-person]').length;
+    const number = group.querySelector('.number');
+    number.firstChild.data = count;
+    number.hidden = count === 0;
+    number.querySelector('.sr').textContent = count === 1 ? ' person' : ' people';
+    group.querySelector('.no-people').hidden = count > 0;
   }
+  list.parentElement.open = true;
+  rememberClosed();
+  filterPeople();
 }
 
 document.addEventListener('change', async (event) => {
@@ -79,36 +89,80 @@ document.addEventListener('change', async (event) => {
     }
     input.disabled = false;
     input.focus({ preventScroll: true });
+    input.closest('[data-person]').scrollIntoView({ block: 'nearest' });
   }
 });
 
-let shownRole = ''; // everyone
+// ---- The role sections ----
+
+const CLOSED = 'people-closed';
+const groups = document.querySelectorAll('[data-role-group]');
+let shownStatus = ''; // everyone
+let filtering = false;
+
+function rememberClosed() {
+  if (filtering) return; // a search opens sections only for as long as it lasts
+  localStorage.setItem(CLOSED, [...groups].filter((group) => !group.querySelector('details').open).map((group) => group.dataset.roleGroup).join());
+}
+function restoreClosed() {
+  const closed = (localStorage.getItem(CLOSED) ?? '').split(',');
+  for (const group of groups) group.querySelector('details').open = !closed.includes(group.dataset.roleGroup);
+}
+if (groups.length) restoreClosed();
+for (const group of groups) {
+  group.querySelector('summary').addEventListener('click', () => setTimeout(rememberClosed)); // once it has opened or closed
+}
+
+/** Shows only matching people, and opens the sections they're in. */
 function filterPeople() {
   const query = document.querySelector('#people-search').value.trim().toLowerCase();
+  const before = filtering;
+  filtering = Boolean(query || shownStatus);
   let shown = 0;
-  for (const card of document.querySelectorAll('[data-person]')) {
-    card.hidden = (shownRole && card.dataset.person !== shownRole) || !card.querySelector('.about').textContent.toLowerCase().includes(query);
-    if (!card.hidden) shown++;
+  for (const group of groups) {
+    let matches = 0;
+    for (const card of group.querySelectorAll('[data-person]')) {
+      card.hidden = (shownStatus && card.dataset.status !== shownStatus) || !card.querySelector('.about').textContent.toLowerCase().includes(query);
+      if (!card.hidden) matches++;
+    }
+    group.hidden = filtering && matches === 0;
+    if (filtering && matches) group.querySelector('details').open = true;
+    shown += matches;
   }
-  document.querySelector('.people').hidden = shown === 0;
-  document.querySelector('#nobody').hidden = shown > 0;
+  if (before && !filtering) restoreClosed();
+  document.querySelector('.role-groups').hidden = filtering && shown === 0;
+  document.querySelector('#nobody').hidden = !filtering || shown > 0;
 }
 document.querySelector('#people-search')?.addEventListener('input', filterPeople);
 document.addEventListener('click', (event) => {
-  const button = event.target.closest('[data-show-role]');
+  const button = event.target.closest('[data-show-status]');
   if (!button) return;
-  shownRole = button.dataset.showRole;
-  for (const each of document.querySelectorAll('[data-show-role]')) each.setAttribute('aria-pressed', each === button);
+  shownStatus = button.dataset.showStatus;
+  for (const each of document.querySelectorAll('[data-show-status]')) each.setAttribute('aria-pressed', each === button);
+  const menu = button.closest('.more');
+  menu.classList.toggle('on', Boolean(shownStatus));
+  menu.open = false;
+  menu.querySelector('summary').focus();
   filterPeople();
 });
 
 // ---- Adding people and password links ----
 
 const addForm = document.querySelector('#add-person');
-document.querySelector('#add-toggle')?.addEventListener('click', (event) => {
-  addForm.hidden = !addForm.hidden;
-  event.currentTarget.setAttribute('aria-expanded', !addForm.hidden);
-  if (!addForm.hidden) addForm.querySelector('input').focus();
+const addToggle = document.querySelector('#add-toggle');
+function showAddForm(open) {
+  addForm.hidden = !open;
+  addToggle.setAttribute('aria-expanded', open);
+  if (!open) return;
+  addForm.scrollIntoView({ block: 'nearest' });
+  addForm.querySelector('input').focus();
+}
+addToggle?.addEventListener('click', () => showAddForm(addForm.hidden));
+document.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-add-role]');
+  if (!button) return;
+  addForm.querySelector(`[name=role][value="${button.dataset.addRole}"]`).checked = true;
+  showAddForm(true);
 });
 
 const dialog = document.querySelector('#password-link');

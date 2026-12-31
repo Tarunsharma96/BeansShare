@@ -1174,6 +1174,74 @@ test('only verified accounts of the company can sign in with Google', async () =
   assert.match(await text(call('/admin', { headers: { cookie: forged } })), /Admin sign in/, 'always, even after someone’s own sign-in there has ended');
 });
 
+test('a build shared with teams is in the bell of each member, until they open it themselves', async () => {
+  const [ann, ben, cal, kim] = await Promise.all(['ann', 'ben', 'cal', 'kim'].map((name) => signInAs(`${name}@example.com`)));
+  await makeRole('kim@example.com', 'developer');
+  const makeTeam = async (name, members) => {
+    const id = (await admin('/admin/teams', post({ name }))).headers.get('location').split('#')[1];
+    await admin(`/admin/teams/${id}`, post({ emails: members.map((each) => `${each}@example.com`).join() }));
+    return id;
+  };
+  const qa = await makeTeam('Bell QA', ['ann', 'ben', 'kim', 'nobody']);
+  const field = await makeTeam('Bell Field', ['ann']);
+  const others = await makeTeam('Bell Others', ['cal']);
+  const list = (who) => text(who('/admin/notifications'));
+  const count = async (who) => (await (await who('/admin/notifications/count')).json()).unread;
+  const counts = () => Promise.all([ann, ben, cal, kim, admin].map(count));
+  const made = [];
+  const share = async (settings, who = kim) => {
+    const { id } = await (await upload('app.apk', undefined, undefined, settings, who)).json();
+    made.push(id);
+    return id;
+  };
+  try {
+    assert.deepEqual(await counts(), [0, 0, 0, 0, 0]);
+    const id = await share({ teams: [qa, field] });
+    assert.deepEqual(await counts(), [1, 1, 0, 0, 0], 'once for someone in two teams, and not for the uploader, other teams or the shared admin password');
+    assert.match(await list(ann), new RegExp(`href="/admin/${id}"[\\s\\S]*kim shared this with Bell QA and Bell Field`));
+    assert.match(await list(ben), /kim shared this with Bell QA</, 'only their own teams are named');
+
+    // Each has their own read status.
+    assert.equal((await ann(`/admin/${id}`)).status, 200);
+    assert.deepEqual(await counts(), [0, 1, 0, 0, 0]);
+    assert.match(await list(ann), /No unread notifications/);
+    await ben(`/b/${id}`);
+    assert.equal(await count(ben), 0, 'the link in the email counts too');
+
+    // Choosing another team later tells only that team.
+    await admin(`/admin/${id}`, post([['sharing', '1'], ['teams', qa], ['teams', field], ['teams', others]]));
+    assert.deepEqual(await counts(), [0, 0, 1, 0, 0]);
+    assert.match(await list(cal), /An admin shared this with Bell Others/);
+
+    // It goes when they lose access, or the build is deleted.
+    await admin(`/admin/teams/${others}/delete`, post({}));
+    assert.match(await list(cal), /No unread notifications/);
+    assert.equal(await count(cal), 0);
+    const next = await share({ teams: [qa] }, admin);
+    assert.deepEqual(await counts(), [1, 1, 0, 1, 0]);
+    await admin(`/admin/${next}/delete`, post({}));
+    assert.deepEqual(await counts(), [0, 0, 0, 0, 0]);
+
+    // Guest uploads stay with those who may see them. Several at once all arrive.
+    const guest = await share({}, call);
+    assert.deepEqual(await counts(), [0, 0, 0, 1, 1]);
+    assert.match(await list(kim), /Guest upload/);
+    await kim(`/admin/${guest}`);
+    assert.equal(await count(admin), 0, 'read once for everyone');
+    await Promise.all([1, 2, 3].map(() => share({ teams: [qa] })));
+    assert.equal(await count(ann), 3);
+
+    // Someone who's removed leaves nothing behind.
+    const before = (await store.list('inbox/')).length;
+    await admin('/admin/people/remove', post({ email: 'ben@example.com' }));
+    assert.equal((await store.list('inbox/')).length, before - 1);
+  } finally {
+    for (const id of made) await admin(`/admin/${id}/delete`, post({}));
+    for (const id of [qa, field]) await admin(`/admin/teams/${id}/delete`, post({}));
+    for (const name of ['ann', 'cal', 'kim']) await admin('/admin/people/remove', post({ email: `${name}@example.com` }));
+  }
+});
+
 test('testers see only the builds shared with them, and nothing they aren’t allowed to', async () => {
   const ann = await signInAs('ann@example.com');
   const team = (await admin('/admin/teams', post({ name: 'Role test' }))).headers.get('location').split('#')[1];
@@ -1185,7 +1253,7 @@ test('testers see only the builds shared with them, and nothing they aren’t al
     const list = await text(ann('/admin'));
     assert.match(list, /<h1>My builds<\/h1>/);
     assert.ok(list.includes(id) && !list.includes(other.id));
-    assert.doesNotMatch(list, /Secret label|Acme|Total builds|data-downloads|name="only"|class="bell"|Upload Build|Tester Teams|\/admin\/people/);
+    assert.doesNotMatch(list, /Secret label|Acme|Total builds|data-downloads|name="only"|Upload Build|Tester Teams|\/admin\/people/);
     assert.match(await text(admin(`/b/${id}`)), /<h2>Basecamp ticket<\/h2>[\s\S]*Fix the map[\s\S]*<h2>What’s New<\/h2>[\s\S]*Try the map/, 'the ticket comes first');
     const page = await text(ann(`/admin/${id}`));
     assert.match(page, /Try the map/);
@@ -1202,7 +1270,7 @@ test('testers see only the builds shared with them, and nothing they aren’t al
       ['/admin/people', post({ email: 'ann@example.com', role: 'admin' })], ['/admin/permissions', post({ role: 'tester', permission: 'all', on: '1' })], ['/admin/preview', post({ role: 'manager' })]]) {
       assert.equal((await ann(url, options)).status, 403, url);
     }
-    assert.equal((await ann('/admin/notifications')).status, 401);
+    assert.match(await text(ann('/admin')), /class="bell"/, 'for what’s shared with their teams');
     assert.equal((await upload('app.apk', undefined, undefined, {}, ann)).status, 422);
     assert.match(await text(ann('/')), /Your role can’t upload builds/);
     assert.match(await text(admin(`/admin/${id}`)), /Try the map/, 'unchanged');
@@ -1373,9 +1441,12 @@ test('each part of a build’s settings and of the teams has its own switch', as
     assert.equal((await kim(`/admin/teams/${team}`, post({ emails: 'a@example.com' }))).status, 302);
     assert.equal((await kim(`/admin/teams/${team}/delete`, post({}))).status, 403);
 
-    assert.equal((await kim('/admin/notifications')).status, 200);
+    const guest = await (await upload('app.apk', undefined, undefined, {}, call)).json();
+    const bell = async () => [(await text(kim('/admin/notifications'))).includes(guest.id), (await (await kim('/admin/notifications/count')).json()).unread];
+    assert.deepEqual(await bell(), [true, 1]);
     await allow('developer', 'notices', false);
-    assert.equal((await kim('/admin/notifications')).status, 401);
+    assert.deepEqual(await bell(), [false, 0], 'only what’s shared with their teams');
+    await admin(`/admin/${guest.id}/delete`, post({}));
   } finally {
     for (const key of [...Object.keys(switches), 'notices']) await allow('developer', key, true);
     for (const key of ['viewTeams', 'members']) await allow('developer', key, false);
@@ -1412,7 +1483,7 @@ test('someone the admin adds chooses a password with a link that works once', as
   assert.equal(mail.messages.length, before + 1);
   assert.deepEqual(mail.messages.at(-1).to, ['lee@outside.org']);
   assert.equal((await add()).status, 422, 'already there');
-  assert.match(await text(admin('/admin/people')), /Invited, not joined yet/);
+  assert.match(await text(admin('/admin/people')), /data-status="invited"[\s\S]*Invitation pending/);
   assert.equal((await login('lee@outside.org', '')).status, 401);
 
   const { link } = await (await admin('/admin/people/link', post({ email: 'lee@outside.org', how: 'copy' }))).json();
@@ -1537,6 +1608,10 @@ test('admins manage people, and can preview the other roles', async () => {
   const bob = await signInAs('bob@example.com', { name: 'Bob <b>' });
   const people = await text(admin('/admin/people'));
   assert.match(people, /Bob &lt;b&gt;/);
+  assert.deepEqual([...people.matchAll(/data-role-group="(\w+)"/g)].map((match) => match[1]), ['admin', 'manager', 'developer', 'tester']);
+  assert.match(people.split('data-role-group="tester"')[1], /bob@example\.com/, 'under their own role');
+  assert.doesNotMatch(people, /data-show-role/);
+  assert.doesNotMatch(people, /class="number">0/, 'no number on an empty role');
   assert.equal((await admin('/admin/people', post({ email: 'bob@example.com', role: 'owner' }))).status, 422);
   assert.equal((await admin('/admin/people', post({ email: 'nobody@example.com', role: 'admin' }))).status, 422);
   assert.equal((await admin('/admin/permissions', post({ role: 'admin', permission: 'all', on: '' }))).status, 422);

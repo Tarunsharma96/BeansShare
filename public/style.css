@@ -444,7 +444,9 @@ progress::-moz-progress-bar { background: var(--blue); }
 #notices ul { max-height: min(460px, calc(100vh - 150px)); margin: 0; padding: 0; overflow-y: auto; list-style: none; }
 #notices ul + p { margin: 0; padding: 12px 20px; border-top: 1px solid var(--line); }
 #notices a { display: flex; align-items: flex-start; gap: 14px; padding: 14px 20px; color: var(--body); text-decoration: none; background: var(--red-tint); border-top: 1px solid var(--line); }
-#notices a:hover { background: var(--grey); }
+#notices .shared a { background: var(--tint); }
+#notices .shared .dot { background: var(--blue); }
+#notices a:hover, #notices .shared a:hover { background: var(--grey); }
 #notices :focus-visible { outline-color: var(--blue); outline-offset: -3px; }
 #notices .mark { display: grid; flex: none; place-items: center; width: 40px; height: 40px; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; }
 #notices .mark svg { width: 21px; height: 21px; }
@@ -867,10 +869,28 @@ p:has(+ .tickets) { margin: 12px 0 8px; font-size: 14px; }
 .permissions .switch { justify-content: center; margin: 0 auto; }
 .permissions .switch input:checked { background: var(--role); }
 [data-theme=dark] .permissions .switch input:checked::after { background: #0f172a; }
-.people-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 18px; }
-.chips [class^=role-]:hover { border-color: var(--role); }
-.chips [class^=role-][aria-pressed=true] { color: var(--role); background: var(--role-tint); border-color: var(--role); }
-.people { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 18px; margin: 0; padding: 0; list-style: none; }
+.people-tools { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }
+.people-tools .search { flex: 1; width: auto; }
+.status-filter.more > summary { width: 48px; height: 48px; border: 1px solid var(--line); }
+.status-filter.on > summary { color: var(--link-dark); background: var(--tint); border-color: var(--blue); }
+.status-filter [aria-pressed=false] .lucide { visibility: hidden; }
+.role-groups { padding: 0 24px; }
+.role-group { position: relative; }
+.role-group:not([hidden]) ~ .role-group { border-top: 1px solid var(--line); }
+.role-group > details > summary { display: flex; align-items: center; gap: 12px; min-height: 68px; padding-right: 52px; list-style: none; border-radius: 10px; cursor: pointer; }
+.role-group > details > summary::-webkit-details-marker { display: none; }
+.role-group > details > summary .lucide { width: 22px; height: 22px; color: var(--body); transform: rotate(-90deg); transition: transform 0.2s; }
+.role-group > details[open] > summary .lucide { transform: none; }
+.app .role-group h2 { margin: 0; font-size: 19px; }
+.role-group .number { min-width: 30px; padding: 3px 10px; font-size: 14px; font-weight: 600; line-height: 1.5; text-align: center; color: var(--role); background: var(--role-tint); border-radius: 99px; }
+.role-group .add { position: absolute; top: 14px; right: -8px; display: grid; place-items: center; width: 40px; min-height: 0; height: 40px; padding: 0; color: var(--body); background: none; border: 0; border-radius: 10px; }
+.role-group .add:hover { color: var(--role); background: var(--role-tint); }
+.no-people { padding: 10px 0 36px; font-size: 15px; text-align: center; }
+.no-people .lucide { width: 30px; height: 30px; margin: 0 auto 6px; color: var(--muted); }
+.no-people strong { display: block; color: var(--heading); }
+.app .no-people p { margin: 2px auto 0; font-size: 14px; }
+.people { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin: 0; padding: 4px 0 24px; list-style: none; }
+.people:not(:has(> li:not([hidden]))) { display: none; }
 .people[hidden], .people [hidden] { display: none; }
 .people .card { display: flex; flex-direction: column; justify-content: space-between; gap: 18px; padding: 20px; transition: border-color 0.15s, box-shadow 0.15s; }
 .people .card:hover { border-color: var(--role); box-shadow: var(--lift); }
@@ -884,7 +904,6 @@ p:has(+ .tickets) { margin: 12px 0 8px; font-size: 14px; }
 .people select { width: auto; min-height: 40px; font-size: 14px; font-weight: 600; color: var(--role); background-color: var(--role-tint); border-color: var(--role-line); border-radius: 99px; }
 .people option { color: var(--heading); background: var(--bg); }
 .about .waiting, .people .about .waiting { color: var(--amber-dark); background: var(--amber-tint); }
-.people .row { flex-wrap: nowrap; gap: 4px; }
 .people-head { align-items: flex-start; }
 .people-head > button { flex: none; }
 .add-person { margin-bottom: 24px; padding: clamp(20px, 3vw, 28px); }
@@ -932,7 +951,7 @@ p:has(+ .tickets) { margin: 12px 0 8px; font-size: 14px; }
   .people-head > button { width: 100%; }
   .role-cards { grid-template-columns: 1fr; gap: 12px; }
   .people { grid-template-columns: 1fr; }
-  .people-tools .search { width: 100%; }
+  .role-groups { padding: 0 16px; }
   .permissions th { padding-inline: 14px 6px; }
   .permissions tbody th { font-size: 15px; }
   .permissions tbody th span { font-size: 13px; }

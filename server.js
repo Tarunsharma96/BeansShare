@@ -23,8 +23,8 @@ import { peoplePage, permissionsPage } from './lib/people-page.js';
 import { profilePage } from './lib/profile-page.js';
 import { findUploaders } from './lib/uploaders.js';
 import { teamsPage } from './lib/teams-page.js';
-import { noticeList, noticeOf } from './lib/notices.js';
-import { LIMITED, ROLES, changesBuilds, getsNotices, opensTeams } from './lib/roles.js';
+import { noticeList, noticeOf, noticeTime, sharedNoticeOf } from './lib/notices.js';
+import { LIMITED, ROLES, changesBuilds, getsNotices, hasBell, opensTeams } from './lib/roles.js';
 import * as views from './lib/views.js';
 import { DEVICE_HINTS, deviceOf, installer, placeOf } from './lib/visits.js';
 
@@ -284,11 +284,46 @@ app.get('/admin', async (req, res) => {
 
 app.use('/admin/notifications', async (req, res, next) => {
   res.set('Cache-Control', 'no-store');
-  if (!getsNotices(await access.whoIs(req))) return res.status(401).end();
+  if (!hasBell(await access.whoIs(req))) return res.status(401).end();
   next();
 });
-app.get('/admin/notifications', async (req, res) => res.send(noticeList(await builds.listUnread())));
-app.get('/admin/notifications/count', async (req, res) => res.json({ unread: await builds.countUnread() }));
+const unreadShared = (who) => (who.email ? builds.unreadShared(access.codeOf(who.email)) : []);
+
+app.get('/admin/notifications', async (req, res) => {
+  const who = await access.whoIs(req);
+  const [guests, told] = await Promise.all([getsNotices(who) ? builds.listUnread() : [], unreadShared(who)]);
+  // A build may have been deleted since, or no longer be shared with them.
+  const found = await Promise.all(told.map(({ id }) => builds.getBuild(id)));
+  const open = await access.visibleTo(who, found.filter(Boolean));
+  const shared = told.filter(({ id }) => open.some((build) => build.id === id));
+  if (shared.length < told.length && !who.preview) {
+    await builds.dropShared(access.codeOf(who.email), told.filter((notice) => !shared.includes(notice)).map(({ id }) => id));
+  }
+  const notices = [...shared, ...guests.filter(({ id }) => !shared.some((notice) => notice.id === id))].sort((a, b) => noticeTime(b) - noticeTime(a));
+  const names = new Map(await Promise.all([...new Set(shared.map((notice) => notice.shared_by).filter(Boolean))].map(async (email) => [email, (await access.getPerson(email))?.name ?? email.split('@')[0]])));
+  res.send(noticeList(notices, (email) => names.get(email) ?? 'An admin'));
+});
+app.get('/admin/notifications/count', async (req, res) => {
+  const who = await access.whoIs(req);
+  const [guests, shared] = await Promise.all([getsNotices(who) ? builds.unreadIds() : [], unreadShared(who)]);
+  res.json({ unread: new Set([...guests, ...shared.map(({ id }) => id)]).size });
+});
+
+/** Puts a build in the bell of everyone in these teams who has an account, except whoever shared or uploaded it. */
+async function tellTeams(build, ids, who) {
+  if (!ids.length) return;
+  const teams = (await emails.readTeams()).teams.filter((team) => ids.includes(team.id));
+  const addresses = emails.recipients(teams).filter((address) => address !== who.email && address !== build.uploaded_by);
+  const people = (await Promise.all(addresses.map(access.getPerson))).filter((person) => person && !person.blocked);
+  await Promise.all(people.map(({ email }) =>
+    builds.tellPerson(access.codeOf(email), sharedNoticeOf(build, { by: who.email, teams: teams.filter((team) => team.addresses.includes(email)).map((team) => team.name) }))));
+}
+const notTold = (err) => console.error('Teams not notified:', err); // the build itself is fine
+
+/** Opening a build marks it as read, for this person only. */
+const markShared = async (who, build) => {
+  if (who.email && !who.preview) await builds.markSharedRead(access.codeOf(who.email), build.id).catch((err) => console.error(err));
+};
 
 // `only` comes from a row's own button, which ignores the ticked boxes. With `expired`, builds whose link was
 // turned back on since the page loaded are left alone.
@@ -369,7 +404,8 @@ app.post('/admin/people/link', requires('people'), form, async (req, res) => {
 });
 
 app.post('/admin/people/remove', requires('people'), form, async (req, res) => {
-  await access.removePerson(String(req.body?.email), await access.whoIs(req));
+  const { email } = await access.removePerson(String(req.body?.email), await access.whoIs(req));
+  await builds.deleteInbox(access.codeOf(email));
   res.redirect('/admin/people');
 });
 
@@ -532,7 +568,10 @@ app.post('/api/uploads/:id/finish', express.json({ limit: '50kb' }), async (req,
     const from = { ...deviceOf(req.headers), ...(config.hosted && placeOf(req.headers)) };
     await builds.addNotice(noticeOf(build, from)).catch((err) => console.error('Admin not notified:', err)); // the link itself still works
   }
-  const emailed = await emailLink(build, `${baseUrl(req)}/b/${id}`, { admin, chosen: admin && !who.can('send') ? [] : req.body?.teams });
+  const [emailed] = await Promise.all([
+    emailLink(build, `${baseUrl(req)}/b/${id}`, { admin, chosen: admin && !who.can('send') ? [] : req.body?.teams }),
+    admin && tellTeams(build, build.shared_teams, who).catch(notTold),
+  ]);
   res.status(201).json({ ...(admin && { emailed }), id, url: admin ? `/admin/${id}` : `/b/${id}`, link: `${baseUrl(req)}/b/${id}`, ...(!admin && config.mail && { emailKey: auth.emailKey(id) }), ends: views.linkEnds(build, config.keepDays) });
 });
 
@@ -603,6 +642,7 @@ app.get('/admin/:id', signedIn, loadOwn, async (req, res) => {
     who.can('feedback') ? builds.listFeedback(id) : [],
     who.can('stats') || who.can('activity') ? builds.listVisits(id) : [],
     who.can('send') ? emails.readTeams().then((saved) => saved.teams) : [],
+    markShared(who, req.build),
     req.build.visitor && getsNotices(who) && !who.preview && builds.markRead(id).catch((err) => console.error(err)), // before the page asks how many are unread
   ]);
   res.send(
@@ -625,14 +665,16 @@ app.post('/admin/:id', only(changesBuilds), loadOwn, form, async (req, res) => {
   const who = await access.whoIs(req);
   const link = linkSettings(req.body, { build: req.build });
   const { teams } = await emails.readTeams();
+  const sharing = who.can('send') && req.body?.sharing && pickTeams(teams, [req.body.teams ?? []].flat());
   await builds.saveSettings(req.build.id, {
     // Only what the form showed them, so the rest stays as it was.
     ...(who.can('notes') && { notes: link.notes }),
     ...(who.can('expiry') && { expires_at: link.expires_at }),
     ...(who.can('edit') && { password_hash: link.password_hash, ...readLabels(req.body) }),
     ...(who.can('edit') && who.can('tickets') && { tickets: readTickets(req.body) }),
-    ...(who.can('send') && req.body?.sharing && { shared_teams: pickTeams(teams, [req.body.teams ?? []].flat()) }),
+    ...(sharing && { shared_teams: sharing }),
   });
+  if (sharing) await tellTeams(req.build, sharing.filter((team) => !req.build.shared_teams?.includes(team)), who).catch(notTold);
   res.redirect(`/admin/${req.build.id}?saved`);
 });
 
@@ -695,6 +737,7 @@ app.get('/b/:id', shared, async (req, res) => {
     await builds.countView(req.build.id).catch((err) => console.error(err)); // never block the page over the count
   }
   res.set('Accept-CH', DEVICE_HINTS);
+  await markShared(await access.whoIs(req), req.build);
   await sendInstallPage(req, res, { sent });
 });
 

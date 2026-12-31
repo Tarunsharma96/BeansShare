@@ -1,4 +1,4 @@
-// The bell in the admin's header. Unread notifications are kept on the server, so every admin and device sees the same ones.
+// The bell in the header. Unread notifications are kept on the server, so they're the same on every device.
 (() => {
   const bell = document.querySelector('.bell');
   const panel = document.querySelector('#notices');
