@@ -15,7 +15,7 @@ import { BuildError } from './lib/parse.js';
 import { readTickets } from './lib/tickets.js';
 import * as emails from './lib/emails.js';
 import { SignInError, finishSignIn, startSignIn } from './lib/google.js';
-import { testPage, uploadPage } from './lib/guides.js';
+import { installGuide, testPage, uploadPage } from './lib/guides.js';
 import { homePage } from './lib/home.js';
 import { installPage } from './lib/install.js';
 import { INFO_PAGES, infoPage } from './lib/info.js';
@@ -25,7 +25,7 @@ import { profilePage } from './lib/profile-page.js';
 import { findUploaders } from './lib/uploaders.js';
 import { teamsPage } from './lib/teams-page.js';
 import { noticeList, noticeOf, noticeTime, sharedNoticeOf } from './lib/notices.js';
-import { LIMITED, ROLES, changesBuilds, getsNotices, hasBell, opensTeams } from './lib/roles.js';
+import { LIMITED, ROLES, changesBuilds, getsNotices, hasBell, opensTeams, seesTeams, startOf } from './lib/roles.js';
 import * as views from './lib/views.js';
 import { DEVICE_HINTS, deviceOf, installer, placeOf } from './lib/visits.js';
 
@@ -99,7 +99,7 @@ const teamChoices = async (who) =>
 
 app.get('/', async (req, res) => {
   const who = await access.whoIs(req);
-  if (who.role) return res.redirect(who.can('upload') ? '/admin/upload' : '/admin/how-to-test');
+  if (who.role) return res.redirect(startOf(who).path);
   res.send(homePage(siteOptions(req, who)));
 });
 for (const name of INFO_PAGES) app.get(`/${name}`, async (req, res) => res.send(infoPage(name, siteOptions(req, await access.whoIs(req)))));
@@ -286,15 +286,16 @@ app.get('/admin', async (req, res) => {
 
 app.get('/admin/upload', only(() => true), async (req, res) => {
   const who = await access.whoIs(req);
-  if (!who.can('upload')) return res.redirect('/admin/how-to-test');
+  if (!who.can('upload')) return res.redirect(startOf(who).path);
   res.send(uploadPage({ ...siteOptions(req, who), teams: await teamChoices(who) }));
 });
 
-app.get('/admin/how-to-test', only(() => true), async (req, res) => {
+app.get(['/admin/how-to-test', '/admin/how-to-install'], only(() => true), async (req, res) => {
   const who = await access.whoIs(req);
+  if (!who.can('upload') && req.path !== startOf(who).path) return res.redirect(startOf(who).path);
   const working = (await builds.listBuilds()).filter((build) => views.timeLeft(build, config.keepDays));
   const [newest] = (await access.visibleTo(who, working)).sort((a, b) => b.created_at - a.created_at);
-  res.send(testPage({ ...siteOptions(req, who), newest }));
+  res.send((req.path === '/admin/how-to-install' ? installGuide : testPage)({ ...siteOptions(req, who), newest }));
 });
 
 app.use('/admin/notifications', async (req, res, next) => {
@@ -376,7 +377,9 @@ app.get('/admin/apps/:id', requires('versions'), async (req, res) => {
 // ---- People and permissions ----
 
 app.get('/admin/people', requires('people'), async (req, res) => {
-  res.send(peoplePage(await access.listPeople(), { who: await access.whoIs(req), canMail: Boolean(config.mail), google: config.google, callback: callbackUrl(req), hosted: config.hosted, domain: config.companyDomain }));
+  const who = await access.whoIs(req);
+  const [people, { teams }] = await Promise.all([access.listPeople(), seesTeams(who) ? emails.readTeams() : { teams: [] }]);
+  res.send(peoplePage(people, { who, teams, canMail: Boolean(config.mail), google: config.google, callback: callbackUrl(req), hosted: config.hosted, domain: config.companyDomain }));
 });
 
 // The page's script changes a role, and expects no page back. The Block button is an ordinary form.
@@ -439,7 +442,7 @@ app.post('/admin/preview', only((who) => who.owner), form, (req, res) => {
   res.redirect(role ? '/admin' : '/admin/permissions');
 });
 
-// ---- Tester Teams ----
+// ---- Teams ----
 
 const sendTeamsPage = async (req, res, extra) => res.send(teamsPage(await emails.readTeams(), { who: await access.whoIs(req), mail: config.mail, hosted: config.hosted, maxPeople: emails.MAX_PEOPLE, ...extra }));
 

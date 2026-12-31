@@ -1169,7 +1169,7 @@ test('only verified accounts of the company can sign in with Google', async () =
   assert.deepEqual(await store.list('people/'), []);
 
   const ann = await signInAs('Ann@example.com');
-  assert.match(await text(ann('/admin')), /<strong>Ann<\/strong>Tester/);
+  assert.match(await text(ann('/admin')), /<strong>Ann<\/strong>Member/);
   const forged = `person=${Buffer.from('boss@example.com').toString('base64url')}.99999999999999.forged`;
   assert.match(await text(call('/admin', { headers: { cookie: forged } })), /Admin sign in/, 'always, even after someone’s own sign-in there has ended');
 });
@@ -1271,8 +1271,47 @@ test('people who are signed in get a page for their role instead of the homepage
   }
 });
 
+test('members see and install what’s shared with their team, without anything about testing', async () => {
+  const dia = await signInAs('dia@example.com', { name: 'Dia Rao' }); // someone new starts as a Member
+  const team = (await admin('/admin/teams', post({ name: 'Design' }))).headers.get('location').split('#')[1];
+  await admin(`/admin/teams/${team}`, post({ emails: 'dia@example.com' }));
+  const { id } = await (await upload('app.apk', undefined, undefined, { teams: [team], notes: 'New colours', ticket_link: ['https://3.basecamp.com/1/todos/2'], ticket_name: ['Fix the map'] })).json();
+  const other = await (await upload('app.ipa', undefined, undefined, { teams: [] })).json();
+  try {
+    for (const url of ['/', '/admin/upload', '/admin/how-to-test']) assert.equal((await dia(url)).headers.get('location'), '/admin/how-to-install', url);
+    const guide = await text(dia('/admin/how-to-install'));
+    assert.match(guide, new RegExp(`Newest build for you[\\s\\S]*href="/admin/${id}"`));
+    assert.doesNotMatch(guide, /How to Test|ticket|Upload Build/);
+    const list = await text(dia('/admin'));
+    assert.ok(list.includes(id) && !list.includes(other.id));
+    const page = await text(dia(`/admin/${id}`));
+    assert.match(page, /New colours/);
+    assert.doesNotMatch(page, /Fix the map|Link settings|Delete build/);
+    assert.equal((await dia(`/b/${id}/download`)).status, 200);
+    for (const url of ['/admin/teams', '/admin/people', '/admin/permissions']) assert.equal((await dia(url)).status, 403, url);
+    await allow('member', 'tickets', true);
+    assert.match(await text(dia(`/admin/${id}`)), /Fix the map/);
+
+    // The People page names their team, but only to those who may see teams.
+    const people = async (who) => (await text(who('/admin/people'))).split('data-role-group="member"')[1];
+    assert.match(await people(admin), /Dia Rao[\s\S]*<i>Design<\/i>/);
+    const mia = await signInAs('mia@example.com');
+    await makeRole('mia@example.com', 'manager');
+    assert.match(await people(mia), /<i>Design<\/i>/);
+    for (const key of ['viewTeams', 'editTeams', 'members']) await allow('manager', key, false);
+    assert.doesNotMatch(await people(mia), /Design/);
+  } finally {
+    await allow('member', 'tickets', false);
+    for (const key of ['viewTeams', 'editTeams', 'members']) await allow('manager', key, true);
+    for (const each of [id, other.id]) await admin(`/admin/${each}/delete`, post({}));
+    await admin(`/admin/teams/${team}/delete`, post({}));
+    for (const name of ['dia', 'mia']) await admin('/admin/people/remove', post({ email: `${name}@example.com` }));
+  }
+});
+
 test('testers see only the builds shared with them, and nothing they aren’t allowed to', async () => {
   const ann = await signInAs('ann@example.com');
+  await makeRole('ann@example.com', 'tester');
   const team = (await admin('/admin/teams', post({ name: 'Role test' }))).headers.get('location').split('#')[1];
   await admin(`/admin/teams/${team}`, post({ emails: 'ann@example.com' }));
   const settings = { type: 'custom', tag: 'Secret label', for_client: '1', client: 'Acme', notes: 'Try the map', ticket_link: ['https://3.basecamp.com/1/todos/2'], ticket_name: ['Fix the map'], password: 'maps' };
@@ -1282,7 +1321,7 @@ test('testers see only the builds shared with them, and nothing they aren’t al
     const list = await text(ann('/admin'));
     assert.match(list, /<h1>My builds<\/h1>/);
     assert.ok(list.includes(id) && !list.includes(other.id));
-    assert.doesNotMatch(list, /Secret label|Acme|Total builds|data-downloads|name="only"|Upload Build|Tester Teams|\/admin\/people/);
+    assert.doesNotMatch(list, /Secret label|Acme|Total builds|data-downloads|name="only"|Upload Build|Teams<|\/admin\/people/);
     assert.match(await text(admin(`/b/${id}`)), /<h2>Basecamp ticket<\/h2>[\s\S]*Fix the map[\s\S]*<h2>What’s New<\/h2>[\s\S]*Try the map/, 'the ticket comes first');
     const page = await text(ann(`/admin/${id}`));
     assert.match(page, /Try the map/);
@@ -1646,7 +1685,7 @@ test('admins manage people, and can preview the other roles', async () => {
   const bob = await signInAs('bob@example.com', { name: 'Bob <b>' });
   const people = await text(admin('/admin/people'));
   assert.match(people, /Bob &lt;b&gt;/);
-  assert.deepEqual([...people.matchAll(/data-role-group="(\w+)"/g)].map((match) => match[1]), ['admin', 'manager', 'developer', 'tester']);
+  assert.deepEqual([...people.matchAll(/data-role-group="(\w+)"/g)].map((match) => match[1]), ['admin', 'manager', 'developer', 'tester', 'member']);
   assert.match(people.split('data-role-group="tester"')[1], /bob@example\.com/, 'under their own role');
   assert.doesNotMatch(people, /data-show-role/);
   assert.doesNotMatch(people, /class="number">0/, 'no number on an empty role');

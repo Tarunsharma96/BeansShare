@@ -823,10 +823,12 @@ p:has(+ .tickets) { margin: 12px 0 8px; font-size: 14px; }
 .role-manager { --role: #7e22ce; --role-tint: #faf5ff; --role-line: #e9d5ff; }
 .role-developer { --role: #1d4ed8; --role-tint: #eff6ff; --role-line: #bfdbfe; }
 .role-tester { --role: #15803d; --role-tint: #f0fdf4; --role-line: #bbf7d0; }
+.role-member { --role: #be185d; --role-tint: #fdf2f8; --role-line: #fbcfe8; }
 [data-theme=dark] .role-admin { --role: #fdba74; --role-tint: #43230f; --role-line: #7c3a12; }
 [data-theme=dark] .role-manager { --role: #d8b4fe; --role-tint: #3b2160; --role-line: #5f3a94; }
 [data-theme=dark] .role-developer { --role: #93c5fd; --role-tint: #1c2f55; --role-line: #2f4f8a; }
 [data-theme=dark] .role-tester { --role: #86efac; --role-tint: #14352a; --role-line: #22604a; }
+[data-theme=dark] .role-member { --role: #f9a8d4; --role-tint: #47203a; --role-line: #7d3a62; }
 .tile { display: grid; flex: none; place-items: center; width: 46px; height: 46px; color: var(--role, var(--link)); background: var(--role-tint, var(--tint)); border: 1px solid var(--role-line, var(--tint-line)); border-radius: 14px; }
 .tile .lucide { width: 23px; height: 23px; }
 .page-head { display: flex; align-items: flex-start; gap: 18px; margin-bottom: 28px; }
@@ -835,7 +837,7 @@ p:has(+ .tickets) { margin: 12px 0 8px; font-size: 14px; }
 .page-head p { max-width: 68ch; margin: 4px 0 0; }
 .access .saved { position: fixed; z-index: 6; right: 24px; bottom: 24px; max-width: calc(100vw - 48px); margin: 0; padding: 12px 18px; font-size: 15px; font-weight: 500; color: var(--heading); background: var(--tint-strong); border: 1px solid var(--blue); border-radius: 12px; box-shadow: var(--lift); } /* over the page, so nothing moves under a finger */
 .access .failed { color: var(--error); background: var(--red-tint); border-color: var(--red-line); }
-.role-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; margin-bottom: 22px; }
+.role-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-bottom: 22px; }
 .role-card { position: relative; padding: 24px 20px 20px; overflow: hidden; }
 .role-card::before { content: ''; position: absolute; inset: 0 0 auto; height: 4px; background: var(--role); }
 .role-name { display: flex; align-items: center; gap: 14px; }
@@ -900,6 +902,8 @@ p:has(+ .tickets) { margin: 12px 0 8px; font-size: 14px; }
 .people .about { display: grid; flex: 1; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
 .people .about strong { font-size: 16px; color: var(--heading); }
 .people .about b { display: inline-flex; align-items: center; gap: 5px; width: fit-content; margin-top: 4px; padding: 2px 10px; font-size: 13px; font-weight: 600; color: var(--error); background: var(--red-tint); border-radius: 99px; }
+.in-teams { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.in-teams i { padding: 1px 9px; font-size: 13px; font-style: normal; background: var(--grey); border: 1px solid var(--line); border-radius: 99px; }
 .about b .lucide { width: 14px; height: 14px; }
 .people .blocked .initials { filter: grayscale(1); opacity: 0.6; }
 .people select { width: auto; min-height: 40px; font-size: 14px; font-weight: 600; color: var(--role); background-color: var(--role-tint); border-color: var(--role-line); border-radius: 99px; }
@@ -911,7 +915,7 @@ p:has(+ .tickets) { margin: 12px 0 8px; font-size: 14px; }
 :is(.add-person, .profile) .pair > div { flex: 1 1 220px; width: auto; }
 .add-person .row { margin-top: 20px; }
 .add-person .error { margin-top: 14px; }
-.role-choice { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin: 20px 0 0; padding: 0; border: 0; }
+.role-choice { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 12px; margin: 20px 0 0; padding: 0; border: 0; }
 .role-choice legend { margin-bottom: 8px; padding: 0; font-size: 14px; font-weight: 500; color: var(--heading); }
 .role-choice label { position: relative; margin: 0; padding: 14px 16px; font-weight: 400; color: var(--body); border: 1px solid var(--line); border-radius: 12px; cursor: pointer; transition: background-color 0.15s, border-color 0.15s; }
 .role-choice label:hover { border-color: var(--role); }
@@ -981,9 +985,17 @@ p:has(+ .tickets) { margin: 12px 0 8px; font-size: 14px; }
   .permissions th { padding-inline: 14px 6px; }
   .permissions tbody th { font-size: 15px; }
   .permissions tbody th span { font-size: 13px; }
-  .permissions td { width: 62px; padding-inline: 2px; }
+  /* The name on a line of its own, so four switches fit below it. */
+  .permissions, .permissions :is(thead, tbody) { display: block; }
+  .permissions tr { display: grid; grid-template-columns: repeat(4, 1fr); }
+  .permissions tbody th { grid-column: 1 / -1; }
+  .permissions thead { position: sticky; z-index: 2; top: var(--above, 0px); }
+  .permissions thead th:first-child { display: none; }
+  .permissions tbody th { padding-bottom: 6px; }
+  .permissions .group th { padding-bottom: 14px; }
+  .permissions tr + tr td { width: auto; padding: 0 2px 12px; border-top: 0; }
   .permissions thead th { padding-top: 18px; }
-  .permissions thead [class] { width: 62px; padding-inline: 2px; font-size: 11px; }
+  .permissions thead [class] { position: static; width: auto; padding-inline: 2px; font-size: 13px; }
 }
 
 /* Teams */

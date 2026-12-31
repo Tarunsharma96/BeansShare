@@ -1,4 +1,4 @@
-// The Tester Teams page: naming teams, adding people from a .csv file, and removing several at once.
+// The Teams page: naming teams, adding people from a .csv file, and removing several at once.
 import { decode, findAddresses } from './addresses.js';
 
 const MAX_SHOWN = 3; // skipped rows
