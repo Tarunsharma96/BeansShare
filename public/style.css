@@ -186,6 +186,7 @@ textarea { resize: vertical; }
 .choices .add:hover { border-color: var(--purple); }
 .choices .add:has(:focus-visible) { outline: 2px solid var(--link); outline-offset: 2px; } /* its radio button is hidden */
 .choices span { color: var(--body); }
+.uploader .choices > .hint { margin: 0; font-size: 13px; }
 .kind, .choices .kind { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; color: var(--link); }
 .kind.bug, .choices .kind.bug { color: var(--error); }
 .kind.custom, .choices .kind.custom { color: var(--purple); }
