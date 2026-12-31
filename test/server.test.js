@@ -223,7 +223,7 @@ test('visitors can upload smaller files than the admin', async () => {
   assert.equal(refused.status, 422);
   assert.match((await refused.json()).error, /over the 10 MB limit/);
   assert.match(await (await call('/')).text(), new RegExp(`data-max="${10 * MB}"`));
-  assert.match(await (await admin('/')).text(), new RegExp(`data-max="${25 * MB}"`));
+  assert.match(await (await admin('/admin/upload')).text(), new RegExp(`data-max="${25 * MB}"`));
   for (const [send, size] of [[call, 10 * MB], [admin, 10 * MB + 1]]) {
     const started = await start(send, size);
     assert.equal(started.status, 201);
@@ -1000,7 +1000,7 @@ test('expired links stop working for visitors', async () => {
 test('new links last 3 days, or from 1 day until the build is deleted', async () => {
   const field = (text) => text.match(/<input id="expires"[^>]*min="(\d+)" max="(\d+)"[^>]*value="(\d+)"/).slice(1).map(Number);
   assert.deepEqual(field(await (await call('/')).text()), [1, 5, 3], 'visitors');
-  assert.deepEqual(field(await (await admin('/')).text()), [1, 14, 3]);
+  assert.deepEqual(field(await (await admin('/admin/upload')).text()), [1, 14, 3]);
   assert.deepEqual(field(await (await admin('/admin')).text()), [1, 14, 3]);
 
   const { id } = await (await upload('app.apk', undefined, undefined, { expires: '10' })).json();
@@ -1091,7 +1091,7 @@ test('the admin can link a build to its Basecamp tickets', async () => {
     return admin(`/admin/${id}`, { method: 'POST', body });
   };
   assert.doesNotMatch(await (await call('/')).text(), /name="ticket_link"/, 'visitors can’t add any');
-  assert.match(await (await admin('/')).text(), /name="ticket_link"/);
+  assert.match(await (await admin('/admin/upload')).text(), /name="ticket_link"/);
 
   const id = await share(fields([` ${ticket} `, '']));
   assert.deepEqual(await buttons(id), [['View ticket', ticket]]);
@@ -1242,6 +1242,35 @@ test('a build shared with teams is in the bell of each member, until they open i
   }
 });
 
+test('people who are signed in get a page for their role instead of the homepage', async () => {
+  const kim = await signInAs('kim@example.com');
+  await makeRole('kim@example.com', 'developer');
+  const at = async (who, url = '/') => (await who(url)).headers.get('location');
+  try {
+    assert.equal(await at(admin), '/admin/upload');
+    assert.equal(await at(kim), '/admin/upload');
+    const page = await text(kim('/admin/upload'));
+    assert.match(page, /class="current" href="\/admin\/upload"/);
+    assert.match(page, /class="uploader"[\s\S]*How to upload a build[\s\S]*Good to know/);
+    assert.doesNotMatch(page, /id="(features|pricing|faq)"|How to Test/);
+
+    // It follows what the role may do, not its name.
+    await allow('developer', 'upload', false);
+    assert.equal(await at(kim), '/admin/how-to-test');
+    assert.equal(await at(kim, '/admin/upload'), '/admin/how-to-test');
+    assert.doesNotMatch(await text(kim('/admin/how-to-test')), /Upload Build/);
+
+    // Visitors keep the homepage, and only they have links to its sections.
+    assert.match(await text(call('/')), /id="features"[\s\S]*id="pricing"/);
+    for (const url of ['/admin/upload', '/admin/how-to-test']) assert.equal(await at(call, url), '/login');
+    assert.match(await text(call('/docs')), /\/#pricing/);
+    assert.doesNotMatch(await text(kim('/docs')), /\/#pricing/);
+  } finally {
+    await allow('developer', 'upload', true);
+    await admin('/admin/people/remove', post({ email: 'kim@example.com' }));
+  }
+});
+
 test('testers see only the builds shared with them, and nothing they aren’t allowed to', async () => {
   const ann = await signInAs('ann@example.com');
   const team = (await admin('/admin/teams', post({ name: 'Role test' }))).headers.get('location').split('#')[1];
@@ -1272,7 +1301,16 @@ test('testers see only the builds shared with them, and nothing they aren’t al
     }
     assert.match(await text(ann('/admin')), /class="bell"/, 'for what’s shared with their teams');
     assert.equal((await upload('app.apk', undefined, undefined, {}, ann)).status, 422);
-    assert.match(await text(ann('/')), /Your role can’t upload builds/);
+    for (const url of ['/', '/admin/upload']) assert.equal((await ann(url)).headers.get('location'), '/admin/how-to-test');
+    const guide = await text(ann('/admin/how-to-test'));
+    assert.match(guide, new RegExp(`Newest build for you[\\s\\S]*href="/admin/${id}"`));
+    assert.ok(!guide.includes(other.id));
+    assert.match(guide, /class="current" href="\/admin\/how-to-test"/);
+    assert.match(guide, /Check What’s New and the linked tickets/);
+    assert.doesNotMatch(guide, /class="uploader"|id="pricing"/);
+    await allow('tester', 'tickets', false);
+    assert.doesNotMatch(await text(ann('/admin/how-to-test')), /tickets/, 'nothing their role can’t see');
+    await allow('tester', 'tickets', true);
     assert.match(await text(admin(`/admin/${id}`)), /Try the map/, 'unchanged');
 
     // Each switch takes effect on the next page.
@@ -1588,7 +1626,7 @@ test('managers look after people, but never admins, and can’t take over an acc
   assert.match(await text(login('dan@example.com', 'dan password')), /access has been turned off/);
   assert.match(await text(login('dan@example.com', 'wrong')), /isn’t right/);
   await admin('/admin/people', post({ email: 'dan@example.com', blocked: '0' }));
-  assert.equal((await dan('/')).status, 200);
+  assert.equal((await dan('/')).status, 302);
 
   assert.equal((await mia('/admin/people/remove', post({ email: 'dan@example.com' }))).status, 302);
   assert.equal((await login('dan@example.com', 'dan password')).status, 401);

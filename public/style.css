@@ -944,7 +944,32 @@ p:has(+ .tickets) { margin: 12px 0 8px; font-size: 14px; }
 .whats-new { margin-top: 24px; padding: 24px; }
 .whats-new p { margin-top: 8px; color: var(--heading); white-space: pre-wrap; overflow-wrap: anywhere; }
 .devices li .by { font-weight: 500; color: var(--link); overflow-wrap: anywhere; }
+/* Upload Build and How to Test */
+.guide .uploader { margin-top: 0; }
+.app .guide h2 { margin: 34px 0 14px; font-size: 20px; }
+.guide h3 { font-size: 16px; }
+.guide .card p, .guide .card ol, .trouble dd { margin: 4px 0 0; font-size: 14px; }
+.steps, .facts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; margin: 0; padding: 0; list-style: none; }
+.facts-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.steps > li, .facts-grid > li { padding: 18px; }
+.steps > li > span { display: grid; place-items: center; width: 30px; height: 30px; margin-bottom: 12px; font-size: 14px; font-weight: 600; color: var(--link-dark); background: var(--tint); border-radius: 50%; }
+.facts-grid h3 { display: flex; align-items: center; gap: 9px; }
+.facts-grid h3 svg { flex: none; width: 20px; height: 20px; }
+.facts-grid h3 .lucide { color: var(--link); }
+.facts-grid ol { padding-left: 20px; }
+.facts-grid ol li { margin-top: 5px; }
+.newest { display: flex; align-items: center; gap: 16px; padding: 18px; }
+.newest > div { display: grid; flex: 1; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+.newest strong { font-size: 17px; color: var(--heading); }
+.trouble { margin: 0; padding: 4px 18px; }
+.trouble > div { padding: 14px 0; }
+.trouble > div + div { border-top: 1px solid var(--line); }
+.trouble dt { font-weight: 600; color: var(--heading); }
+.trouble dd { margin: 2px 0 0; }
 @media (max-width: 640px) {
+  .steps, .facts-grid { grid-template-columns: 1fr; }
+  .newest { flex-wrap: wrap; }
+  .newest .button { width: 100%; }
   .page-head .tile { display: none; }
   .people-head { flex-direction: column; margin-bottom: 20px; }
   .people-head .page-head { margin: 0; }

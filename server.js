@@ -15,6 +15,7 @@ import { BuildError } from './lib/parse.js';
 import { readTickets } from './lib/tickets.js';
 import * as emails from './lib/emails.js';
 import { SignInError, finishSignIn, startSignIn } from './lib/google.js';
+import { testPage, uploadPage } from './lib/guides.js';
 import { homePage } from './lib/home.js';
 import { installPage } from './lib/install.js';
 import { INFO_PAGES, infoPage } from './lib/info.js';
@@ -98,7 +99,8 @@ const teamChoices = async (who) =>
 
 app.get('/', async (req, res) => {
   const who = await access.whoIs(req);
-  res.send(homePage({ ...siteOptions(req, who), teams: await teamChoices(who) }));
+  if (who.role) return res.redirect(who.can('upload') ? '/admin/upload' : '/admin/how-to-test');
+  res.send(homePage(siteOptions(req, who)));
 });
 for (const name of INFO_PAGES) app.get(`/${name}`, async (req, res) => res.send(infoPage(name, siteOptions(req, await access.whoIs(req)))));
 
@@ -280,6 +282,19 @@ app.get('/admin', async (req, res) => {
     return app && { id: app.id, count: list.filter((other) => builds.sameVersion(other, build)).length };
   };
   res.send(views.dashboardPage(list, { who, teams, history, visits, uploaderOf: await findUploaders(list, who), maxBytes: config.maxUploadBytes, keepDays: config.keepDays, base: baseUrl(req), deleted: Number(req.query.deleted) || 0, pending, maxStorage: config.maxStorageBytes, bucket: who.role === 'admin' && config.r2 && config.r2.bucket }));
+});
+
+app.get('/admin/upload', only(() => true), async (req, res) => {
+  const who = await access.whoIs(req);
+  if (!who.can('upload')) return res.redirect('/admin/how-to-test');
+  res.send(uploadPage({ ...siteOptions(req, who), teams: await teamChoices(who) }));
+});
+
+app.get('/admin/how-to-test', only(() => true), async (req, res) => {
+  const who = await access.whoIs(req);
+  const working = (await builds.listBuilds()).filter((build) => views.timeLeft(build, config.keepDays));
+  const [newest] = (await access.visibleTo(who, working)).sort((a, b) => b.created_at - a.created_at);
+  res.send(testPage({ ...siteOptions(req, who), newest }));
 });
 
 app.use('/admin/notifications', async (req, res, next) => {
